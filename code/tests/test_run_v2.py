@@ -85,6 +85,41 @@ class Queue(unittest.TestCase):
         self.assertEqual(sorted(picst), sorted(n for n in names if n.startswith('picst')))
 
 
+class ResumeAfterKill(unittest.TestCase):
+    """A SLURM time limit or node failure kills the trainer; resubmitting must continue the same job."""
+    def _stage(self, tmp, checkpoint_iteration=None, logged_to=700):
+        run = Path(tmp) / 'run'
+        stage = run / 'warm'
+        stage.mkdir(parents=True)
+        (stage / 'started.json').write_text('{}')
+        (stage / 'training_history.jsonl').write_text(
+            ''.join(json.dumps({'iteration': i}) + chr(10) for i in range(20, logged_to + 1, 20)))
+        if checkpoint_iteration is not None:
+            import torch
+            torch.save({'iteration': checkpoint_iteration}, stage / 'resume.pth')
+        return run, stage
+
+    def _relaunch(self, run):
+        import sys
+        args = SimpleNamespace(hours=1.0)
+        return run_v2.supervise(args, run, 'warm', 'train_DTST_remote.py', [sys.executable, '-c', 'pass'])
+
+    def test_killed_before_first_checkpoint_restarts_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, stage = self._stage(tmp, None, 360)
+            self.assertEqual(self._relaunch(run), 'finished')
+            self.assertFalse(stage.exists())  # moved aside; the trainer starts this stage again
+            self.assertEqual(len(list(run.glob('warm_killed_before_checkpoint_*'))), 1)
+
+    def test_killed_after_checkpoint_keeps_resume_and_trims_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, stage = self._stage(tmp, 500, 700)
+            self.assertEqual(self._relaunch(run), 'finished')
+            self.assertTrue((stage / 'resume.pth').exists())
+            its = [json.loads(l)['iteration'] for l in (stage / 'training_history.jsonl').read_text().splitlines()]
+            self.assertEqual(max(its), 500)
+
+
 class BenchmarkDescription(unittest.TestCase):
     def test_legacy_root_defaults(self):
         import benchmark

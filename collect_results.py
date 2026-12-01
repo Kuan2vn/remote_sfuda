@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Collect the rs_bench_v2 results into results/ and results.zip (small: no checkpoints) to send back.
+"""Collect the rs_bench_v2 results into results_v2/ and results_v2.zip (small: no checkpoints) to send back.
 
-  python collect_results.py            # reads ./runs_v2, writes ./results/ and ./results.zip
+  python collect_results.py            # reads ./runs_v2, writes ./results_v2/ and ./results_v2.zip
 
-results/summary.md, one table per benchmark: test mIoU at the dev-selected checkpoint and at the last evaluation
+results_v2/summary.md, one table per benchmark: test mIoU at the dev-selected checkpoint and at the last evaluation
 (mean +- std over finished seeds), the dev mIoU that selected it, and the status of every run (unfinished runs
 show their curve so far). Per run it copies report/*, RUN_STATE.json and, for the gate, gate.json.
 """
@@ -40,7 +40,7 @@ def main():
     here = Path(__file__).resolve().parent
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--runs', type=Path, default=here / 'runs_v2')
-    ap.add_argument('--out', type=Path, default=here / 'results')
+    ap.add_argument('--out', type=Path, default=here / 'results_v2')
     a = ap.parse_args()
     shutil.rmtree(a.out, ignore_errors=True)
     a.out.mkdir(parents=True)
@@ -82,7 +82,7 @@ def main():
             lines.append(f"| {job.name} | {'; '.join(status)} | {fmt(selected)} | {fmt(last)} | {fmt(dev)} |")
         lines.append('')
     (a.out / 'summary.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    with zipfile.ZipFile(here / 'results.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(here / 'results_v2.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(a.out.rglob('*')):
             if path.is_file():
                 archive.write(path, path.relative_to(a.out.parent))

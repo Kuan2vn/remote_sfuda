@@ -50,6 +50,6 @@ python code/scripts/run_v2.py --job picst --benchmark vh2pd_irrg --seed 1
 python collect_results.py     # also run automatically after every job
 ```
 
-Send `results.zip` (small; no checkpoints). `results/summary.md` has one table per benchmark: test mIoU at the dev-selected checkpoint and at the last evaluation (mean ± std over seeds), and the status of every run.
+Send `results_v2.zip` (small; no checkpoints). `results_v2/summary.md` has one table per benchmark: test mIoU at the dev-selected checkpoint and at the last evaluation (mean ± std over seeds), and the status of every run.
 
 The earlier single-benchmark release (`run.py`, `python download_data.py --set v1`) is kept for reference only.

@@ -7,6 +7,8 @@ __pycache__/
 .venv/
 results/
 results.zip
+results_v2/
+results_v2.zip
 .env
 .setup_done
 runs_v2/

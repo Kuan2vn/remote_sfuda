@@ -5,7 +5,7 @@
 #   SEEDS="2 3" bash run_all.sh                       # more seeds of the same queue
 #   JOBS="dtst picst" bash run_all.sh                 # a subset of the methods
 #   HOURS=40 bash run_all.sh                          # pause each run safely after ~40 h (min 0.25); rerun to resume
-# Run it inside tmux on a GPU node, or submit run_alice.sbatch. results.zip is refreshed after every job: send it.
+# Run it inside tmux on a GPU node, or submit run_alice.sbatch. results_v2.zip is refreshed after every job: send it.
 set -o pipefail    # no -u: conda's (de)activate hooks read unset variables
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 benchmarks=${BENCHMARKS:-"vh2pd_irrg vh2pd_rgb pd2vh_irrg pdrgb2vh loveda_r2u"}

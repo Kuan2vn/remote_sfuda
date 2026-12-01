@@ -143,6 +143,15 @@ def supervise(args, run, stage_name, entry, cmd, stop=True):
     stage = run / stage_name
     if any((stage / n).exists() for n in ('complete.json', 'stopped_early.json')):
         return 'finished'
+    killed = (stage / 'started.json').exists() and not (stage / 'resume.pth').exists()
+    if killed and not (stage / 'session_pause.json').exists():
+        # Killed (time limit, node failure) before its first 500-update checkpoint: nothing to resume, and the
+        # trainer refuses to restart over a partial history. Keep it aside and start this stage again.
+        stage.rename(run / f'{stage_name}_killed_before_checkpoint_{time.time_ns()}')
+    elif (stage / 'resume.pth').exists() and not (stage / 'session_pause.json').exists():
+        # Killed after a checkpoint: the trainer resumes from resume.pth; drop the loss log written after it.
+        import torch
+        trim_uncommitted(run, stage_name, torch.load(stage / 'resume.pth', map_location='cpu', weights_only=False)['iteration'])
     if (stage / 'session_pause.json').exists():
         pause = json.loads((stage / 'session_pause.json').read_text())
         assert digest(stage / 'resume.pth') == pause['resume_checkpoint_sha256']
@@ -321,7 +330,7 @@ def job_dgle(args, run):
         subprocess.run(cmd, cwd=CODE, check=True, env=dict(os.environ, PYTHONPATH=str(CODE)))
     curve, offset = [], 0
     for path in sorted(run.glob('round*/refine/evaluation_curve.jsonl')):
-        points = read_curve(path)
+        points = list({p['iteration']: p for p in read_curve(path)}.values())  # a resumed round may repeat a point
         for p in points:
             curve.append(dict(p, iteration=offset + p['iteration']))
         offset = curve[-1]['iteration'] if curve else offset

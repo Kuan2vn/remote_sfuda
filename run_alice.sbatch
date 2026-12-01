@@ -4,7 +4,7 @@
 # One benchmark per submission (several submissions then run in parallel, one GPU each):
 #   sbatch --export=ALL,BENCHMARKS=pd2vh_irrg run_alice.sbatch
 # The first run also does the one-time setup. Resubmitting is safe: finished jobs are skipped, an unfinished one resumes.
-# results.zip is refreshed after every job: send it.
+# results_v2.zip is refreshed after every job: send it.
 
 #SBATCH --job-name=picst_sfda
 #SBATCH --account=MY_HPC_PROJECT
