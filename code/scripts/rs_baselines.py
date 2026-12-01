@@ -23,6 +23,17 @@ St-CGN    Zhang et al., "St-CGN: Multiscale Consistency and Dual-View Entropy Fu
           lambda_kld 0.9), mean teacher EMA 0.996 (set in the host settings), no paste, no negative learning.
           The warm-up stage (MsFCL on labelled source) is train_stcgn_warmup.py; anchors come from it.
           ASGCF is a DeepLabV3+ decoder module and is not used: every method shares the B2 architecture.
+ProSFDA   Wang et al., "Prototype-Based Pseudo-Label Denoising for Source-Free Domain Adaptation in Remote
+          Sensing Semantic Segmentation", arXiv 2509.16942 (its repository has no training code yet).
+          Mean teacher EMA 0.99 every update (host settings), no dynamic teacher, no paste, no negative learning.
+          Prototypes z^c: teacher-probability-weighted mean of teacher decoder features over the target-train set
+          at start (Eq. 2), then a per-batch EMA 0.99 (Eq. 3). Teacher label p_T = argmax (Eq. 1); pixel weight
+          w = cos(f_T, z^{p_T}) (Eq. 4), clamped at 0 because Eq. 6 needs a non-negative weight; weighted CE
+          averaged over valid pixels (Eq. 6). Prototype label y_p = argmax_c cos(f_T, z^c) (Eq. 5); final label per
+          Eq. 9 (y_p where teacher and prototype agree, otherwise the one with the larger top1/top2 ratio, Eq. 8).
+          Eq. 7 takes the log of a cosine, which can be <= 0: here the student prototype similarities pass a
+          softmax with temperature 0.1 and are trained toward the Eq. 9 label (cross-entropy), weight 1. The paper
+          states neither the temperature nor the loss weight; both are disclosed choices.
 """
 from __future__ import annotations
 
@@ -35,7 +46,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 C = 6
-METHODS = ('s3t_sfda', 'stcgn')
+METHODS = ('s3t_sfda', 'stcgn', 'prosfda')
 
 
 def validate_baseline(settings):
@@ -46,6 +57,8 @@ def validate_baseline(settings):
     elif method == 'stcgn':
         keys = {'method', 'tau_cal', 'p_ratio_start', 'p_ratio_end', 'p_ratio_iters', 'lambda_ent',
                 'prototype_every', 'prototypes'}
+    elif method == 'prosfda':
+        keys = {'method', 'proto_momentum', 'proto_temperature', 'proto_weight', 'init_images'}
     else:
         raise ValueError(f'Unknown baseline method {method!r}')
     if set(settings) != keys:
@@ -55,6 +68,10 @@ def validate_baseline(settings):
         if not (0 <= settings['roi_prob'] <= 1 and settings['roi_num'] >= 1 and 0 < lo <= hi <= 1 and
                 settings['history_every'] >= 1 and settings['contrast_weight'] >= 0):
             raise ValueError('Invalid S3T-SFDA settings')
+    elif method == 'prosfda':
+        if not (0 <= settings['proto_momentum'] < 1 and settings['proto_temperature'] > 0 and
+                settings['proto_weight'] >= 0 and settings['init_images'] >= 0):
+            raise ValueError('Invalid ProSFDA settings')
     else:
         if not (0 < settings['tau_cal'] and 0 < settings['p_ratio_start'] <= settings['p_ratio_end'] <= 1 and
                 settings['p_ratio_iters'] >= 1 and 0 <= settings['lambda_ent'] <= 1 and settings['prototype_every'] >= 1):
@@ -64,7 +81,7 @@ def validate_baseline(settings):
 
 def build_baseline(runtime, settings, device):
     validate_baseline(settings)
-    return (S3TSFDA if settings['method'] == 's3t_sfda' else StCGN)(runtime, settings, device)
+    return {'s3t_sfda': S3TSFDA, 'stcgn': StCGN, 'prosfda': ProSFDA}[settings['method']](runtime, settings, device)
 
 
 def _eval_mode(*models):
@@ -316,6 +333,93 @@ class StCGN(_Hook):
     def load_state_dict(self, state, encoder=None, classifier=None):
         self.prototypes = state['prototypes'].to(self.device); self.sums = state['sums'].to(self.device)
         self.counts = state['counts'].to(self.device); self.refreshes = state['refreshes']
+
+
+# ------------------------------------------------------------------------------------------------- ProSFDA
+def rank_ratio(prob):
+    """Eq. 8: top-1 / top-2 confidence ratio per pixel."""
+    top = prob.topk(2, dim=1).values
+    return top[:, 0] / top[:, 1].clamp_min(1e-12)
+
+
+class ProSFDA(_Hook):
+    def __init__(self, runtime, settings, device):
+        super().__init__(runtime, settings, device)
+        self.prototypes = None  # C x D, initialised on the first call from the teacher (Eq. 2)
+
+    @torch.no_grad()
+    def _teacher(self, teacher_encoder, teacher_classifier, images):
+        modes = _eval_mode(teacher_encoder, teacher_classifier)
+        try:
+            fused = teacher_classifier.fuse_features(teacher_encoder(images)[1])
+            logits = teacher_classifier.classify_fused(fused, images.shape[-2:])
+        finally:
+            _restore(modes)
+        return fused, logits
+
+    @torch.no_grad()
+    def _initialise(self, teacher_encoder, teacher_classifier):
+        """Eq. 2 over an even sample of the unlabelled target-train images, with the source-initialised teacher."""
+        from scripts.snd_remote import normalize
+        names = sorted(self.runtime.images)
+        if self.s['init_images']:
+            step = max(1, len(names) // self.s['init_images'])
+            names = names[::step][:self.s['init_images']]
+        sums = counts = None
+        for name in names:
+            x = normalize(self.runtime.image(name))[None].to(self.device)
+            fused, logits = self._teacher(teacher_encoder, teacher_classifier, x)
+            prob = F.interpolate(logits, size=fused.shape[-2:], mode='bilinear', align_corners=False).softmax(1)
+            s = torch.einsum('bkhw,bdhw->kd', prob, fused)
+            c = prob.sum((0, 2, 3))
+            sums, counts = (s, c) if sums is None else (sums + s, counts + c)
+        self.prototypes = sums / counts.clamp_min(1e-6)[:, None]
+
+    def loss(self, *, iteration, encoder, classifier, student_input, valid, teacher_encoder, teacher_classifier, **_):
+        valid = valid.bool()
+        if self.prototypes is None:
+            self._initialise(teacher_encoder, teacher_classifier)
+        size = student_input.shape[-2:]
+        fused_t, logits_t = self._teacher(teacher_encoder, teacher_classifier, student_input)
+        with torch.no_grad():
+            prob_t = logits_t.softmax(1)
+            p_t = prob_t.argmax(1)                                                     # Eq. 1
+            z = F.normalize(self.prototypes, dim=1)
+            cos = torch.einsum('bdhw,kd->bkhw', F.normalize(fused_t, dim=1), z)         # Eq. 4, all classes
+            cos = F.interpolate(cos, size=size, mode='bilinear', align_corners=False)
+            weight = cos.gather(1, p_t[:, None])[:, 0].clamp_min(0)                    # w of the teacher label
+            y_p = cos.argmax(1)                                                        # Eq. 5
+            proto_prob = (cos / self.s['proto_temperature']).softmax(1)
+            choose_teacher = (y_p != p_t) & (rank_ratio(prob_t) > rank_ratio(proto_prob))
+            target = torch.where(choose_teacher, p_t, y_p)                             # Eq. 9
+            target = torch.where(valid, target, torch.full_like(target, 255))
+            small = F.interpolate(prob_t, size=fused_t.shape[-2:], mode='bilinear', align_corners=False)
+            mass = small.sum((0, 2, 3))
+            batch = torch.einsum('bkhw,bdhw->kd', small, fused_t) / mass.clamp_min(1e-6)[:, None]
+            present = mass > 1e-3
+            m = self.s['proto_momentum']                                               # Eq. 3
+            self.prototypes[present] = m * self.prototypes[present] + (1 - m) * batch[present]
+        fused_s = classifier.fuse_features(encoder(student_input)[1])
+        logits = classifier.classify_fused(fused_s, size)
+        v = valid.float()
+        ce = F.cross_entropy(logits, torch.where(valid, p_t, torch.full_like(p_t, 255)), ignore_index=255,
+                             reduction='none')
+        weighted_ce = (weight * ce * v).sum() / v.sum().clamp_min(1)                    # Eq. 6
+        sim_s = torch.einsum('bdhw,kd->bkhw', F.normalize(fused_s, dim=1), F.normalize(self.prototypes, dim=1))
+        sim_s = F.interpolate(sim_s, size=size, mode='bilinear', align_corners=False)
+        proto_ce = F.cross_entropy(sim_s / self.s['proto_temperature'], target, ignore_index=255)  # Eq. 7/9
+        total = weighted_ce + self.s['proto_weight'] * proto_ce
+        self.last_record = {'prosfda_weighted_ce': float(weighted_ce.detach()),
+                            'prosfda_proto_ce': float(proto_ce.detach()),
+                            'prosfda_mean_weight': float((weight * v).sum() / v.sum().clamp_min(1)),
+                            'prosfda_agree': float(((y_p == p_t) & valid).float().sum() / v.sum().clamp_min(1))}
+        return total, weighted_ce, torch.zeros((), device=logits.device)
+
+    def state_dict(self):
+        return {'prototypes': None if self.prototypes is None else self.prototypes.cpu()}
+
+    def load_state_dict(self, state, encoder=None, classifier=None):
+        self.prototypes = None if state['prototypes'] is None else state['prototypes'].to(self.device)
 
 
 def load_settings(path):

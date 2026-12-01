@@ -229,7 +229,10 @@ def build_manifests(output, cfg):
             dev_ids, test_ids, classes = sorted(dev, key=int), 'urban_val (677 images)', loveda['classes']
         for split, split_rows in splits.items():
             write_manifest(root / 'manifests' / f'{split}.csv', split_rows)
-        metadata = {'version': cfg['version'], 'benchmark': name, 'task': name, **spec,
+        legacy = ([isprs['vh_source_legacy']['source_train_manifest_sha256']]
+                  if spec['dataset'] == 'isprs' and spec['source'] == 'vh' else [])
+        metadata = {'version': cfg['version'], 'benchmark': name, 'task': name, 'source_task': name, **spec,
+                    'legacy_source_manifest_sha256': legacy,
                     'classes': classes, 'num_classes': len(classes), 'chip_root': '../..',
                     'counts': {s: len(r) for s, r in splits.items()},
                     'manifest_sha256': {s: sha256_file(root / 'manifests' / f'{s}.csv') for s in splits},

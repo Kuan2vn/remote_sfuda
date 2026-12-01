@@ -15,7 +15,9 @@
     "vh_eval_stride": 512,
     "pd_label_repair": {"tiles": ["4_12", "6_7"], "archive": "5_Labels_for_participants_no_Boundary.zip",
                         "why": "the 5_Labels_all_noBoundary masks of these two tiles contain off-palette colours (audit 04/11/2026)"},
-    "vh_labels": "ISPRS_semantic_labeling_Vaihingen_ground_truth_eroded_COMPLETE.zip"
+    "vh_labels": "ISPRS_semantic_labeling_Vaihingen_ground_truth_eroded_COMPLETE.zip",
+    "vh_source_legacy": {"source_train_manifest_sha256": "e61aa47b0ae7dcfa7b8ec48fd48fbf130f09fe2bc6a91878207bb65e1773867f",
+                         "why": "source_40000.pth was trained on siamseg_sfuda_b2_v1 source_train; all 1046 chips and labels were verified pixel-identical to rs_bench_v2 chips/vh (01/12/2026)"}
   },
   "loveda": {
     "classes": ["background", "building", "road", "water", "barren", "forest", "agriculture"],
@@ -24,8 +26,9 @@
   },
   "benchmarks": {
     "vh2pd_irrg": {"dataset": "isprs", "source": "vh", "source_bands": "IRRG", "target": "pd", "target_bands": "IRRG",
-                    "note": "PD 3_Ortho_IRRG file stores (IR,G,B); VH stores (IR,R,G)"},
-    "vh2pd_rgb":  {"dataset": "isprs", "source": "vh", "source_bands": "IRRG", "target": "pd", "target_bands": "RGB"},
+                    "source_task": "vh2pd", "note": "PD 3_Ortho_IRRG file stores (IR,G,B); VH stores (IR,R,G)"},
+    "vh2pd_rgb":  {"dataset": "isprs", "source": "vh", "source_bands": "IRRG", "target": "pd", "target_bands": "RGB",
+                    "source_task": "vh2pd"},
     "pd2vh_irrg": {"dataset": "isprs", "source": "pd", "source_bands": "IRRG", "target": "vh", "target_bands": "IRRG"},
     "pdrgb2vh":   {"dataset": "isprs", "source": "pd", "source_bands": "RGB",  "target": "vh", "target_bands": "IRRG"},
     "loveda_r2u": {"dataset": "loveda", "source": "rural", "target": "urban"}

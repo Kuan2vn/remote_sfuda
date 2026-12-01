@@ -432,6 +432,7 @@ def train(cfg, local_rank, distributed, runtime=None):
             if baseline is not None:
                 st_loss, pesudo_p_loss, pesudo_n_loss = baseline.loss(
                     iteration=iteration, encoder=feature_extractor, classifier=classifier, student_input=tgt_input,
+                    teacher_encoder=feature_extractor_his, teacher_classifier=classifier_his,
                     unmixed=tgt_unmixed.to(device, non_blocking=True) if tgt_unmixed is not None else None,
                     full=tgt_img_full, params=tgt_trans_param, teacher_prob=tgt_prob_his,
                     teacher_full_logits=tgt_pred_his_full, pseudo=psd_label, mix_label=mix_label,

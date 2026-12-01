@@ -701,8 +701,10 @@ def main(dtst_settings=None):
         args.recovery_settings = validate_recovery(json.loads(args.recovery_config.read_text()))
     args.baseline_settings = None
     if args.baseline_config:
+        # PIC-ST may sit on a re-implemented baseline host (host-grid arms): C0 shifts the teacher logits that the
+        # baseline turns into pseudo-labels, C1 edits the student input the baseline consumes.
         if not dtst_settings or args.aux_config or args.gsd_settings['arm'] != 'raw' or args.geometry_config or \
-                args.recovery_config or args.pheno_config:
+                args.recovery_config:
             parser.error('Re-implemented baselines require the raw DT-ST host without other auxiliaries')
         from scripts.rs_baselines import load_settings
         args.baseline_settings = load_settings(args.baseline_config)

@@ -1,0 +1,7 @@
+{
+  "method": "prosfda",
+  "proto_momentum": 0.99,
+  "proto_temperature": 0.1,
+  "proto_weight": 1.0,
+  "init_images": 512
+}
