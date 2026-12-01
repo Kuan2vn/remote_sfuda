@@ -122,6 +122,7 @@ def write_report(run, curve, classes, note):
     report = dict(selection='dev mIoU (all classes)', iteration0=row(curve[0], classes),
                   dev_selected=row(peak, classes), last=row(curve[-1], classes),
                   curve=[row(p, classes) for p in curve], note=note)
+    (run / 'report').mkdir(parents=True, exist_ok=True)
     write_json(run / 'report' / 'peak_and_endpoint.json', report)
     lines = ['# Test results at the dev-selected checkpoint and at the last evaluation', '',
              '| | iteration | dev mIoU | test mIoU | test mIoU5 |', '|---|---:|---:|---:|---:|']
