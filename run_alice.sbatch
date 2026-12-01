@@ -3,7 +3,8 @@
 #   sbatch run_alice.sbatch
 # One benchmark per submission (several submissions then run in parallel, one GPU each):
 #   sbatch --export=ALL,BENCHMARKS=pd2vh_irrg run_alice.sbatch
-# The first run also does the one-time setup. Resubmitting is safe: finished jobs are skipped, an unfinished one resumes.
+# Each run first updates the code from GitHub (git pull; this file is kept), then does the one-time setup if needed.
+# Resubmitting is safe: finished jobs are skipped, an unfinished one resumes.
 # results_v2.zip is refreshed after every job: send it.
 
 #SBATCH --job-name=picst_sfda
@@ -26,6 +27,21 @@ TORCH_CUDA=cu126     # torch build for Pascal (P100) GPUs; also works on Ampere 
 # -------------------------------
 
 cd "$SLURM_SUBMIT_DIR"
+
+# Update the code to the latest version on GitHub (main). This file is kept as it is (account, e-mail, settings);
+# any other local edit is stashed first (see `git stash list`). Runs and data are not tracked, so they are untouched.
+keep=$(mktemp); cp run_alice.sbatch "$keep"
+git checkout -q -- run_alice.sbatch 2>/dev/null
+if ! git diff --quiet || ! git diff --cached --quiet; then
+    git stash push -q -m "auto-stash by run_alice.sbatch $(date '+%F %T')" && echo "Local code edits stashed (git stash list)"
+fi
+if git pull -q --ff-only origin main; then
+    echo "Code updated to $(git log -1 --format='%h %s')"
+else
+    echo "git pull failed; using the code already here ($(git log -1 --format=%h))" >&2
+fi
+cp "$keep" run_alice.sbatch; rm -f "$keep"
+[[ -f code/scripts/run_v2.py ]] || { echo 'This folder does not have the rs_bench_v2 code; git pull is needed' >&2; exit 1; }
 
 # One-time setup (conda env "picst" + rs_bench_v2 data + weights). If it fails (e.g. no internet on GPU nodes),
 # run on the login node:  TORCH_CUDA=cu126 bash setup.sh && touch .setup_v2_done   and submit again.
