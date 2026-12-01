@@ -110,6 +110,8 @@ def summarize_matrix(matrix, names=None):
                   mean_precision=float(np.nanmean(precision)), mean_recall=float(np.nanmean(accuracy)))
     if len(union) == 6:
         result["miou5"] = float(np.nanmean(iou[:5]))
+    else:  # no clutter class (e.g. LoveDA): the secondary metric equals the all-class mIoU
+        result["miou5"] = result["miou"]
     return result
 
 

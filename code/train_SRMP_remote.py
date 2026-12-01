@@ -54,6 +54,7 @@ CLASS_NAMES = {
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
 LOGGER = logging.getLogger("srmp.remote")
+from benchmark import describe, set_root  # noqa: E402  (rs_bench_v2 roots)
 
 
 class ManifestDataset(Dataset):
@@ -63,6 +64,9 @@ class ManifestDataset(Dataset):
             raise ValueError(role)
         self.root, self.role, self.classes, self.crop = root.resolve(), role, classes, crop
         self.policy = policy
+        # rs_bench_v2 roots keep their chips in a shared store; paths may not escape that store.
+        from benchmark import describe
+        self.base = Path(describe(self.root)['chip_root'] or self.root)
         manifest = self.root / "manifests" / f"{split}.csv"
         with manifest.open(newline="", encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
@@ -79,8 +83,8 @@ class ManifestDataset(Dataset):
             self.rows.append((image, label))
 
     def _path(self, value: str) -> Path:
-        path = (self.root / value).resolve()
-        if os.path.commonpath((str(self.root), str(path))) != str(self.root):
+        path = (self.base / value).resolve()
+        if os.path.commonpath((str(self.base), str(path))) != str(self.base):
             raise ValueError(f"Manifest path escapes dataset root: {value}")
         return path
 
@@ -309,7 +313,7 @@ def record_protocol(args, spec) -> None:
         files["initial_backbone"] = args.backbone_weights
         if args.source_val_split:
             files["source_val_manifest"] = args.data_root / "manifests" / f"{args.source_val_split}.csv"
-        if args.eval_period:
+        if args.eval_period and not describe(args.data_root)['v2']:
             files["target_eval_manifest"] = args.data_root / "manifests" / f"{spec[3]}.csv"
     else:
         files["source_checkpoint"] = args.source_checkpoint
@@ -321,6 +325,8 @@ def record_protocol(args, spec) -> None:
         "versions": {"torch": torch.__version__, "numpy": np.__version__,
                      "pillow": pillow_version},
         "selection_rule": ("smoke_only_no_evaluation" if args.protocol == B2_PROTOCOL and args.stage == 'source' and args.no_eval else
+                           "last scheduled checkpoint is canonical; best source-val kept; no target labels"
+                           if args.protocol == B2_PROTOCOL and args.stage == 'source' and describe(args.data_root)['v2'] else
                            "target_validation_selected; earliest checkpoint breaks mIoU6 ties"
                            if args.protocol == B2_PROTOCOL and args.stage == 'source' else
                            "best source-domain validation mIoU6; target metrics are diagnostic only"
@@ -381,18 +387,23 @@ def source_train(args, spec, device):
     if args.source_val_split:
         source_val = ManifestDataset(args.data_root, args.source_val_split, "eval", classes, args.crop_size)
         # Tile-level independence, not a random split of overlapping chips.
-        if b2:
+        if b2 and describe(args.data_root)['v2']:
+            tile = lambda p: p.stem.rsplit('_', 2)[0]
+            if {tile(p) for p, _ in dataset.rows} & {tile(p) for p, _ in source_val.rows}:
+                raise ValueError('Source training/validation tiles overlap')
+            train_expected = val_expected = None
+        elif b2:
             setup = json.loads((Path(__file__).parent / 'configs/remote_sensing/siamseg_sfuda_b2_v1.json').read_text())
             train_expected, val_expected = set(setup['source_train_tiles']), set(setup['source_val_tiles'])
         else:
             from scripts.prepare_dgle_remote_sensing import VH_TRAIN, VH_VAL
             train_expected, val_expected = set(VH_TRAIN), set(VH_VAL)
-        train_tiles = {int(p.stem.split("_")[0]) for p, _ in dataset.rows}
-        val_tiles = {int(p.stem.split("_")[0]) for p, _ in source_val.rows}
-        if train_tiles != train_expected or val_tiles != val_expected or train_tiles & val_tiles:
+        train_tiles = {int(p.stem.split("_")[0]) for p, _ in dataset.rows} if train_expected is not None else set()
+        val_tiles = {int(p.stem.split("_")[0]) for p, _ in source_val.rows} if val_expected is not None else set()
+        if train_expected is not None and (train_tiles != train_expected or val_tiles != val_expected or train_tiles & val_tiles):
             raise ValueError("Source training/validation must use the fixed disjoint VH tile lists")
         evaluations["source_val"] = source_val
-    if args.eval_period:
+    if args.eval_period and not describe(args.data_root)['v2']:  # rs_bench_v2 sources never look at target labels
         evaluations["target_eval"] = ManifestDataset(args.data_root, spec[3], "eval", classes, args.crop_size)
     curve, peaks = [], {}
     if b2 and args.resume_training:
@@ -494,7 +505,7 @@ def source_train(args, spec, device):
             with torch.cuda.amp.autocast(enabled=args.amp and device.type == "cuda"):
                 logits = classifier(encoder(images)[1], images.shape[-2:])
                 ce = F.cross_entropy(logits.float(), labels, ignore_index=255, reduction="none",
-                                     weight=(logits.new_tensor([1, 1, 1, 1.25, 1.5, 1.5]) if b2 else None))
+                                     weight=(logits.new_tensor([1, 1, 1, 1.25, 1.5, 1.5]) if b2 and classes == 6 else None))
                 valid = labels != 255
                 loss = (ce * valid).sum() / valid.sum().clamp_min(1)
                 if b2 and (not torch.isfinite(loss) or not valid.any()):
@@ -686,7 +697,7 @@ def adapt(args, spec, device):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--protocol', choices=('legacy', B2_PROTOCOL), default='legacy')
-    parser.add_argument("--task", choices=TASKS, required=True)
+    parser.add_argument("--task", required=True, help=f"{sorted(TASKS)} or, for an rs_bench_v2 root, its source task")
     parser.add_argument("--stage", choices=("source", "adapt", "eval"), required=True)
     parser.add_argument("--data-root", type=Path, default=Path("data/remote_sensing/dgle"))
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -726,8 +737,15 @@ def main():
     parser.add_argument("--ramp-steps", type=int, default=1000)
     parser.add_argument("--ema-decay", type=float, default=0.999)
     args = parser.parse_args()
+    v2 = describe(args.data_root)['v2']
+    if v2:
+        set_root(args.data_root)
+        if args.task != describe(args.data_root)['source_task'] or args.protocol != B2_PROTOCOL:
+            parser.error('rs_bench_v2 roots need --protocol siamseg_sfuda_b2_v1 and --task = the root source task')
+    elif args.task not in TASKS:
+        parser.error(f'--task must be one of {sorted(TASKS)}')
     if args.protocol == B2_PROTOCOL:
-        if args.task != 'vh2pd' or args.stage == 'adapt':
+        if (args.task != 'vh2pd' and not v2) or args.stage == 'adapt':
             parser.error('B2 protocol supports vh2pd source/eval; use train_SND_remote.py for adaptation')
         args.data_root = Path('data/remote_sensing/siamseg_sfuda_b2_v1') if args.data_root == Path('data/remote_sensing/dgle') else args.data_root
         if args.stage == 'source':
@@ -763,7 +781,7 @@ def main():
     if args.resume_training and (not args.resume_training.is_file() or
                                  (args.stage != 'adapt' and not (args.stage == 'source' and args.protocol == B2_PROTOCOL))):
         parser.error("--resume-training requires a supported stage and an existing checkpoint")
-    if args.source_val_split and (args.stage != "source" or args.task != "vh2pd" or not args.eval_period):
+    if args.source_val_split and (args.stage != "source" or (args.task != "vh2pd" and not v2) or not args.eval_period):
         parser.error("Source validation requires vh2pd source stage and positive --eval-period")
     if args.train_policy == "siamseg_isprs" and (args.stage != "source" or args.task != "vh2pd"):
         parser.error("siamseg_isprs is the labeled VH source pretraining recipe")
@@ -778,7 +796,7 @@ def main():
     torch.backends.cudnn.benchmark = False
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    spec = B2_SPEC if args.protocol == B2_PROTOCOL else TASKS[args.task]
+    spec = ((describe(args.data_root)['num_classes'],) + B2_SPEC[1:] if v2 else B2_SPEC) if args.protocol == B2_PROTOCOL else TASKS[args.task]
     record_protocol(args, spec)
     if args.stage == "source":
         source_train(args, spec, device)

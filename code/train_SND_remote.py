@@ -24,6 +24,8 @@ from train_SRMP_remote import load_checkpoint, sha256_file
 from train_SRMP_remote import B2_PROTOCOL, make_model
 from scripts.snd_remote import SNDRemoteRuntime, write_json
 from scripts.diagnose_crots_remote import EvaluationImages, Model, evaluate_at_size
+import benchmark
+from benchmark import num_classes as NC
 
 ROOT = Path(__file__).resolve().parent
 CODE_FILES = ['train_SND.py', 'train_SND_remote.py', 'scripts/snd_remote.py',
@@ -56,7 +58,7 @@ def seed_all(seed):
 def configuration(recipe, stage, args, output):
     cfg = base_cfg.clone()
     cfg.defrost()
-    cfg.MODEL.NUM_CLASSES = 6
+    cfg.MODEL.NUM_CLASSES = NC()
     cfg.MODEL.NAME = ('segformer_mit_b2' if recipe['protocol'] == B2_PROTOCOL else 'deeplab_resnet101')
     cfg.MODEL.FREEZE_BN = True
     cfg.MODEL.DEVICE = args.device
@@ -122,7 +124,7 @@ def portable(output):
 def evaluate_checkpoint(path, args, split):
     state = load_checkpoint(path)
     if state.get('architecture') == 'segformer_mit_b2_nvidia_mlp768':
-        encoder, classifier = make_model(6, architecture=state['architecture'])
+        encoder, classifier = make_model(NC(), architecture=state['architecture'])
         encoder.load_state_dict(state['feature_extractor'], strict=True)
         classifier.load_state_dict(state['classifier'], strict=True)
         encoder.to(args.device).eval(); classifier.to(args.device).eval()
@@ -133,8 +135,8 @@ def evaluate_checkpoint(path, args, split):
         model.classifier.load_state_dict(state['classifier'], strict=True)
         model.to(args.device).eval()
     # Never resize evaluation GT. Normal protocol uses native 512 inputs.
-    data = EvaluationImages(args.data_root, split, 6, 0, args.eval_limit)
-    metrics = evaluate_at_size(model, data, 6, torch.device(args.device), args.workers, False)
+    data = EvaluationImages(args.data_root, split, NC(), 0, args.eval_limit)
+    metrics = evaluate_at_size(model, data, NC(), torch.device(args.device), args.workers, False)
     del model, state
     gc.collect()
     if torch.cuda.is_available():
@@ -165,7 +167,7 @@ def refresh_b2_result(args, signature):
         results[stage] = {'checkpoint_sha256': digest,
                           'metrics': final['metrics'] if final else evaluate_checkpoint(checkpoint, args, 'target_eval')}
     write_json(path, {'protocol_signature': signature, 'smoke': args.smoke_only,
-                      'task': 'vh2pd', 'split': 'target_eval', 'results': results})
+                      'task': benchmark.task(), 'split': 'target_eval', 'results': results})
 
 
 def selected_warm_iteration(args, signature):
@@ -656,6 +658,7 @@ def main(dtst_settings=None):
     args.output.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s',
                         handlers=[logging.StreamHandler(), logging.FileHandler(args.output/'run.log', encoding='utf-8')])
+    benchmark.set_root(args.data_root)
     recipe = json.loads(args.config.read_text())
     recipe['eval_period'] = args.eval_period
     args.gsd_settings = None
@@ -801,7 +804,7 @@ def main(dtst_settings=None):
                 raise ValueError('SND requires a warm run with the same auxiliary phase')
             if args.aux_start == 'warm':
                 args.warm_stop_updates = warm_protocol.get('warm_stop_updates')
-    if recipe['task'] != 'vh2pd':
+    if recipe['task'] != 'vh2pd' and not benchmark.spec()['v2']:
         raise ValueError('This integration is currently validated only for VH->PD')
     args.target_limit = args.eval_limit = 0
     if args.gsd_settings:
@@ -840,7 +843,8 @@ def main(dtst_settings=None):
             raise ValueError('SND must continue the same auxiliary warm objective and settings')
     source = SNDRemoteRuntime.load_source(args.source_checkpoint)
     source_split = 'source_train' if args.protocol == B2_PROTOCOL else 'isprs_vh_irrg_train'
-    if source.get('source_manifest_sha256') != sha256_file(args.data_root/'manifests'/f'{source_split}.csv'):
+    if (source.get('source_manifest_sha256') != sha256_file(args.data_root/'manifests'/f'{source_split}.csv') and
+            source.get('source_manifest_sha256') not in benchmark.spec()['legacy_source_manifests']):
         raise ValueError('Source checkpoint was trained on a different source manifest')
     if args.protocol == B2_PROTOCOL:
         if source.get('protocol_sha256') != sha256_file(ROOT/'configs/remote_sensing/siamseg_sfuda_b2_v1.json'):
@@ -873,7 +877,8 @@ def main(dtst_settings=None):
                                 'nonempty-class sampling; bounded object selection; native source model retained',
                                 'shared-memory copy-paste probabilities visible to DataLoader workers'],
                 'manifests': {name: sha256_file(args.data_root/'manifests'/f'{name}.csv') for name in
-                              (('source_train', 'target_train', 'target_eval') if args.protocol == B2_PROTOCOL else
+                              (('source_train', 'target_train', 'target_eval') + (('target_dev',) if benchmark.has_dev() else ())
+                               if args.protocol == B2_PROTOCOL else
                                ('isprs_vh_irrg_train', 'isprs_pd_rgb_train', 'isprs_pd_rgb_eval'))},
                 'code_sha256': {p: sha256_file(ROOT/p) for p in (B2_CODE_FILES if args.protocol == B2_PROTOCOL else CODE_FILES)},
                 'torch': str(torch.__version__), 'numpy': str(np.__version__)}
@@ -886,7 +891,9 @@ def main(dtst_settings=None):
                                  'target_limit': args.target_limit, 'eval_limit': args.eval_limit}
         protocol['data_metadata_sha256'] = sha256_file(args.data_root/'metadata.json')
         cache = args.data_root / args.gsd_settings['view_root'] / 'view_manifest.json'
-        protocol['gsd_view_manifest_sha256'] = sha256_file(cache)
+        if args.gsd_settings['arm'] == 'raw' and benchmark.spec()['v2']:
+            cache = None  # the raw arm reads no GSD views; rs_bench_v2 roots ship none
+        protocol['gsd_view_manifest_sha256'] = sha256_file(cache) if cache else None
         protocol['code_sha256']['scripts/gsd_reliability.py'] = sha256_file(ROOT/'scripts/gsd_reliability.py')
         if 'scout' in args.gsd_settings:
             protocol['code_sha256']['scripts/gsd_scout.py'] = sha256_file(ROOT/'scripts/gsd_scout.py')

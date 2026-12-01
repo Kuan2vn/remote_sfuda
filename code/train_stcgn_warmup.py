@@ -38,6 +38,7 @@ from PIL import Image, ImageFilter
 from torch.utils.data import DataLoader, Dataset
 
 from train_SRMP_remote import B2_PROTOCOL, load_checkpoint, make_model, sha256_file
+from benchmark import describe, set_root, num_classes as NC
 
 MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
 ARCH = 'segformer_mit_b2_nvidia_mlp768'
@@ -63,8 +64,9 @@ def view(image, label, rng):
 
 class SourceViews(Dataset):
     def __init__(self, root, steps, batch, seed, two_views=True):
+        base = Path(describe(root)['chip_root'] or root)  # rs_bench_v2 chips live in a shared store
         with (Path(root)/'manifests/source_train.csv').open(newline='', encoding='utf-8') as handle:
-            self.rows = [(Path(root)/r['image'], Path(root)/r['label']) for r in csv.DictReader(handle)]
+            self.rows = [(base/r['image'], base/r['label']) for r in csv.DictReader(handle)]
         self.two_views, self.seed = two_views, seed
         rng = random.Random(seed)
         self.order = [rng.randrange(len(self.rows)) for _ in range(steps * batch)] if steps else list(range(len(self.rows)))
@@ -105,7 +107,7 @@ def instance_loss(ps, pt, ys, yt, tau):
     ps, pt = F.normalize(ps, dim=1), F.normalize(pt, dim=1)
     losses = []
     for i in range(ps.shape[0]):
-        classes = [c for c in range(6) if (ys[i] == c).any() and (yt[i] == c).any()]
+        classes = [c for c in range(NC()) if (ys[i] == c).any() and (yt[i] == c).any()]
         if not classes:
             continue
         zs = torch.stack([F.normalize((ps[i] * (ys[i] == c)).sum((1, 2)) / (ys[i] == c).sum(), dim=0) for c in classes])
@@ -151,14 +153,14 @@ def ema_update(teacher, student, alpha):
 @torch.no_grad()
 def anchors(encoder, classifier, root, device, workers):
     loader = DataLoader(SourceViews(root, 0, 1, 0, two_views=False), batch_size=8, num_workers=workers)
-    sums = torch.zeros(6, 768, device=device); counts = torch.zeros(6, device=device)
+    sums = torch.zeros(NC(), 768, device=device); counts = torch.zeros(NC(), device=device)
     encoder.eval(); classifier.eval()
     for image, label in loader:
         image, label = image.to(device), label.to(device)
         fused, _ = forward(encoder, classifier, image)
         y = small_labels(label, fused.shape[-2:])
         f = fused.permute(0, 2, 3, 1)
-        for c in range(6):
+        for c in range(NC()):
             m = y == c
             if m.any():
                 sums[c] += f[m].sum(0); counts[c] += m.sum()
@@ -177,6 +179,7 @@ def main():
     ap.add_argument('--eps-max', type=float, default=.9); ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--workers', type=int, default=2); ap.add_argument('--device', default='cuda')
     a = ap.parse_args()
+    set_root(a.source_root)
     a.output.mkdir(parents=True, exist_ok=True)
     final = a.output/'stcgn_warmup.pth'
     if final.is_file() and (a.output/'stcgn_prototypes.pt').is_file():
@@ -186,7 +189,7 @@ def main():
     source = load_checkpoint(a.source_checkpoint)
     if source.get('architecture') != ARCH or source.get('stage') != 'source':
         raise ValueError('Expected the shared B2 source checkpoint')
-    encoder, classifier = make_model(6, architecture=ARCH)
+    encoder, classifier = make_model(NC(), architecture=ARCH)
     encoder.load_state_dict(source['feature_extractor']); classifier.load_state_dict(source['classifier'])
     encoder, classifier = encoder.to(device), classifier.to(device)
     t_enc, t_cls = copy.deepcopy(encoder).eval(), copy.deepcopy(classifier).eval()

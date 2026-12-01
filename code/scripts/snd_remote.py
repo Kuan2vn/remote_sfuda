@@ -25,6 +25,7 @@ from torchvision.transforms import functional as TF
 
 from core.datasets.transform import ColorJitter, GaussianBlur
 from train_SRMP_remote import ManifestDataset, load_checkpoint, rng_state, restore_rng
+from benchmark import num_classes as NC, spec as bench_spec
 
 
 def write_json(path, value):
@@ -73,10 +74,10 @@ class ObjectMixer:
     """
     def __init__(self, runtime, bank='CTR', meta=False):
         self.runtime, self.bank, self.meta = runtime, bank, meta
-        self.label_to_file = {c: [] for c in range(6)}
+        self.label_to_file = {c: [] for c in range(NC())}
         for path in sorted((runtime.output / bank).glob('*.png')):
             counts = np.bincount(np.asarray(Image.open(path)).ravel(), minlength=256)
-            for c in range(6):
+            for c in range(NC()):
                 if counts[c] >= 50:
                     self.label_to_file[c].append(path.name)
 
@@ -141,15 +142,15 @@ class ObjectMixer:
 class TargetTraining(Dataset):
     def __init__(self, runtime, cfg):
         self.runtime, self.cfg = runtime, cfg
-        self.mix_classes = list(range(6))  # No street-scene class IDs/co-occurrence rules.
+        self.mix_classes = list(range(NC()))  # No street-scene class IDs/co-occurrence rules.
         # Workers must see the trainer's confidence-based probability updates.
-        self._mix_p = torch.full((6,), 1/6, dtype=torch.float64).share_memory_()
+        self._mix_p = torch.full((NC(),), 1/NC(), dtype=torch.float64).share_memory_()
         self.mixer = ObjectMixer(runtime)
         self.blur = GaussianBlur()
         self.jitter = ColorJitter(brightness=.5, contrast=.5, saturation=.5, hue=.2)
         with (runtime.output/'CTR_O.p').open('rb') as handle:
             label_to_file, file_to_label = pickle.load(handle)
-        available = [c for c in range(6) if label_to_file[c]]
+        available = [c for c in range(NC()) if label_to_file[c]]
         if not available:
             raise RuntimeError('SND candidate bank has no valid classes')
         # Author inverse-log image sampling, sub-epochs of 500. Restrict choices
@@ -157,7 +158,7 @@ class TargetTraining(Dataset):
         self.names = []
         indices = {c: 0 for c in available}
         for start in range(0, cfg.SOLVER.MAX_ITER*cfg.SOLVER.BATCH_SIZE, 500):
-            distribution = np.zeros(6)
+            distribution = np.zeros(NC())
             for _ in range(min(500, cfg.SOLVER.MAX_ITER*cfg.SOLVER.BATCH_SIZE-start)):
                 fraction = distribution / max(distribution.sum(), 1)
                 p = 1 / np.log(1.01 + fraction[available])
@@ -225,7 +226,7 @@ class SNDRemoteRuntime:
         self.architecture = architecture
         self.target_split = 'target_train' if architecture == 'segformer_mit_b2_nvidia_mlp768' else 'isprs_pd_rgb_train'
         self.eval_split = 'target_eval' if architecture == 'segformer_mit_b2_nvidia_mlp768' else 'isprs_pd_rgb_eval'
-        dataset = ManifestDataset(self.root, self.target_split, 'target', 6, size)
+        dataset = ManifestDataset(self.root, self.target_split, 'target', NC(), size)
         rows = dataset.rows
         if limit:
             rows = [rows[i] for i in np.linspace(0, len(rows)-1, min(limit, len(rows)), dtype=int)]
@@ -249,14 +250,14 @@ class SNDRemoteRuntime:
     def build_feature_extractor(self, cfg):
         if self.architecture == 'segformer_mit_b2_nvidia_mlp768':
             from core.models.segformer import build_segformer_b2
-            return build_segformer_b2(6)[0]
+            return build_segformer_b2(NC())[0]
         from core.models.feature_extractor import resnet_feature_extractor
         return resnet_feature_extractor('resnet101', aux=True, pretrained_backbone=False, freeze_bn=True)
 
     def build_classifier(self, cfg):
         if self.architecture == 'segformer_mit_b2_nvidia_mlp768':
             from core.models.segformer import SegFormerB2Decoder
-            return SegFormerB2Decoder(6)
+            return SegFormerB2Decoder(NC())
         from core.models import build_classifier
         return build_classifier(cfg)
 
@@ -279,8 +280,8 @@ class SNDRemoteRuntime:
     def load_source(path):
         state = load_checkpoint(Path(path))
         if state.get('architecture') == 'segformer_mit_b2_nvidia_mlp768':
-            if (state.get('task') != 'vh2pd' or state.get('stage') != 'source' or
-                    state.get('source_split') != 'source_train' or state.get('num_classes') != 6 or
+            if (state.get('task') != bench_spec()['source_task'] or state.get('stage') != 'source' or
+                    state.get('source_split') != 'source_train' or state.get('num_classes') != NC() or
                     state.get('checkpoint_selection') not in
                     ('target_validation_selected', 'source_validation_selected', 'last_scheduled')):
                 raise ValueError('Invalid B2 source checkpoint')
@@ -352,7 +353,7 @@ class SNDRemoteRuntime:
         half = self.size // 2
         labels = np.empty((len(names), half, half), dtype=np.uint8)
         confidence = np.empty(labels.shape, dtype=np.float32) if init_candidate else None
-        stability = np.zeros((len(names), 6))
+        stability = np.zeros((len(names), NC()))
         for index, name in enumerate(names):
             probs = classifier(encoder(normalize(self.image(name)).unsqueeze(0).to(self.device))[1], (self.size, self.size)).softmax(1)
             prob, pred = probs.max(1)
@@ -362,7 +363,7 @@ class SNDRemoteRuntime:
             else:
                 old = np.asarray(Image.open(self.output/'CTR_O'/name))
                 new = pred[0].cpu().numpy()
-                for c in range(6):
+                for c in range(NC()):
                     union = np.count_nonzero((old == c) | (new == c))
                     stability[index, c] = np.count_nonzero((old == c) & (new == c))/(union+1e-8)
             if (index+1) % 256 == 0:
@@ -371,7 +372,7 @@ class SNDRemoteRuntime:
             values = np.sort(values)
             return float(values[min(int(np.round(len(values)*ratio)), len(values)-1)]) if len(values) else 0.
         thresholds, meta_thresholds = [], []
-        for c in range(6):
+        for c in range(NC()):
             values = confidence[labels == c] if init_candidate else stability[:, c][stability[:, c] > 0]
             thresholds.append(threshold(values, cfg.TCR.TOPK_CANDIDATE))
             meta_thresholds.append(threshold(values, .9))
@@ -381,13 +382,13 @@ class SNDRemoteRuntime:
                 for path in (self.output/bank).glob('*.png'):
                     path.unlink()
         counts = {}
-        histogram = np.zeros(6, dtype=np.int64)
+        histogram = np.zeros(NC(), dtype=np.int64)
         def save(bank, name, mask):
             Image.fromarray(mask.astype(np.uint8)).resize((self.size, self.size), Image.Resampling.NEAREST).save(self.output/bank/name)
         for index, name in enumerate(names):
             raw = labels[index]
             save('CTR_O', name, raw)
-            histogram += np.bincount(raw.ravel(), minlength=6)
+            histogram += np.bincount(raw.ravel(), minlength=NC())
             scores = confidence[index] if init_candidate else np.asarray(stability[index])[raw]
             selected = raw.copy()
             selected[scores < np.asarray(thresholds)[raw]] = 255
@@ -423,7 +424,7 @@ class SNDRemoteRuntime:
             raise RuntimeError('Empty stable meta bank; do not silently disable METAPL')
         if self.meta_mixer is None:
             self.meta_mixer = ObjectMixer(self, 'meta_val_mixup', meta=True)
-        classes = list(range(6))
+        classes = list(range(NC()))
         present = set(torch.unique(pseudo).cpu().tolist())
         mix_p = np.array([float(c in present) for c in classes])
         if mix_p.sum() == 0:
@@ -454,7 +455,7 @@ class SNDRemoteRuntime:
                   'meta_weight_max': float(weights.max()), 'pseudo_valid_fraction': float((pseudo != 255).float().mean()),
                   'paste_fraction': float((pasted != 255).float().mean()), 'running_conf': confidence.detach().cpu().tolist()}
         record['lr_readout'] = lr * getattr(self, 'readout_lr_mult', 10)
-        record.update(pseudo_class_pixels=torch.bincount(pseudo[pseudo != 255].flatten(), minlength=6).cpu().tolist(),
+        record.update(pseudo_class_pixels=torch.bincount(pseudo[pseudo != 255].flatten(), minlength=NC()).cpu().tolist(),
                       meta_weight_mean=float(weights.mean()), meta_weight_std=float(weights.std()),
                       meta_weight_q10=float(torch.quantile(weights.float(), .1)),
                       meta_weight_q90=float(torch.quantile(weights.float(), .9)),
@@ -516,8 +517,8 @@ class SNDRemoteRuntime:
                     raise RuntimeError('Source readout changed despite frozen-source policy')
         state = {'iteration': iteration, 'feature_extractor': encoder.state_dict(),
                  'classifier': classifier.state_dict(), 'protocol_signature': self.signature,
-                 'task': 'vh2pd', 'method': getattr(self, 'method', 'SND'),
-                 'stage': self.output.name, 'num_classes': 6}
+                 'task': bench_spec()['task'], 'method': getattr(self, 'method', 'SND'),
+                 'stage': self.output.name, 'num_classes': NC()}
         if self.architecture == 'segformer_mit_b2_nvidia_mlp768':
             state.update(architecture=self.architecture, protocol='siamseg_sfuda_b2_v1',
                          source_checkpoint_sha256=getattr(self, 'source_sha', None),
@@ -575,14 +576,23 @@ class SNDRemoteRuntime:
         modes = encoder.training, classifier.training
         try:
             encoder.eval(); classifier.eval()
-            dataset = EvaluationImages(self.root, self.eval_split, 6, 0, self.eval_limit)
             forward = lambda images, size: classifier(encoder(images)[1], size)
-            metrics = evaluate_at_size(forward, dataset, 6, self.device, self.workers, False)
+            # rs_bench_v2: stopping and checkpoint selection read the labelled DEV split ('metrics');
+            # the official test split is only recorded for reporting ('metrics_test').
+            dev = bench_spec()['has_dev'] and self.eval_split == 'target_eval'
+            dataset = EvaluationImages(self.root, 'target_dev' if dev else self.eval_split, NC(), 0, self.eval_limit)
+            metrics = evaluate_at_size(forward, dataset, NC(), self.device, self.workers, False)
+            test_metrics = test_count = None
+            if dev:
+                test_set = EvaluationImages(self.root, self.eval_split, NC(), 0, self.eval_limit)
+                test_metrics, test_count = evaluate_at_size(forward, test_set, NC(), self.device, self.workers, False), len(test_set)
         finally:
             encoder.train(modes[0]); classifier.train(modes[1])
             restore_rng(random_state)
         point = {'iteration': iteration, 'total_iteration': iteration + getattr(self, 'stage_offset', 0),
                  'stage': self.output.name, 'metrics': metrics,
+                 **({'selection_split': 'target_dev', 'metrics_test': test_metrics, 'test_image_count': test_count}
+                    if dev else {}),
                  'diagnostic_only': self.architecture != 'segformer_mit_b2_nvidia_mlp768',
                  'validation_selected': self.architecture == 'segformer_mit_b2_nvidia_mlp768',
                  'protocol_signature': self.signature,

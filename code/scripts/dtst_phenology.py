@@ -31,11 +31,13 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+from benchmark import num_classes as NC
+
 TREE, GROUND = 3, (0, 2, 5)
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
 STD = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
 KEYS = {'c0', 'c1', 'c0_a', 'update_every', 'buffer', 'c1_prob', 'a_min', 'protect_pasted_tree', 'fixed_delta'}
-OPTIONAL = {'delta_schedule', 'c1_operator', 'c0_classes', 'c1_plausible'}
+OPTIONAL = {'delta_schedule', 'c1_operator', 'c0_classes', 'c1_plausible', 'tree_class', 'ground_classes', 'vegetation_classes'}
 VEGETATION = (2, 3)
 
 
@@ -61,8 +63,13 @@ def validate_phenology(settings):
     if classes is not None:
         if (not settings['c0'] or settings['fixed_delta'] is not None or schedule is not None or not classes or
                 len({c for c, _ in classes}) != len(classes) or
-                any(not 0 <= c < 6 or not ground or c in ground or not all(0 <= g < 6 for g in ground) for c, ground in classes)):
+                any(not 0 <= c < NC() or not ground or c in ground or not all(0 <= g < NC() for g in ground) for c, ground in classes)):
             raise ValueError('c0_classes needs c0=true and distinct classes with disjoint non-empty ground sets')
+    tree, ground, veg = (settings.get('tree_class', TREE), settings.get('ground_classes', GROUND),
+                         settings.get('vegetation_classes', VEGETATION))
+    if (not 0 <= tree < NC() or tree in ground or tree not in veg or
+            not all(0 <= c < NC() for c in (*ground, *veg))):
+        raise ValueError('tree_class/ground_classes/vegetation_classes out of range or inconsistent')
     if type(settings.get('c1_plausible', False)) is not bool or (settings.get('c1_plausible') and not settings['c1']):
         raise ValueError('c1_plausible must be boolean and needs c1=true')
     return settings
@@ -117,6 +124,10 @@ class PhenologyCorrection:
         self.last_update = None
         self.c1_pixels = self.c1_images = 0
         self.multi = settings.get('c0_classes')
+        # Class roles; the defaults are the ISPRS ids (tree 3; ground impervious/low veg/clutter; veg low veg+tree).
+        self.tree = settings.get('tree_class', TREE)
+        self.ground = tuple(settings.get('ground_classes', GROUND))
+        self.veg = tuple(settings.get('vegetation_classes', VEGETATION))
         self.c1_rejected = 0
         self.teacher = None
         if self.multi is not None:
@@ -147,22 +158,22 @@ class PhenologyCorrection:
             z1 = classifier(encoder(_normalised(edited))[1], images.shape[-2:])
             self.multi_drops[c].append((_margin(logits, c) - _margin(z1, c))[ok][::16].float().cpu())
             self.deltas[c] = float(torch.cat(list(self.multi_drops[c])).median())
-        self.delta = self.deltas.get(TREE, 0.0)
+        self.delta = self.deltas.get(self.tree, 0.0)
 
     @torch.no_grad()
     def _estimate(self, images, logits, encoder, classifier):
         x = _pixels(images)
         logits = classifier(encoder(images)[1], images.shape[-2:])  # eval-mode reference margin
         pred = logits.argmax(1)
-        tree = pred == TREE
+        tree = pred == self.tree
         ground = torch.zeros_like(tree)
-        for c in GROUND:
+        for c in self.ground:
             ground |= pred == c
         edited, ok = leaf_off(x, tree, ground, torch.full((x.shape[0], 1, 1, 1), self.s['c0_a'], device=x.device), fallback=False)
         if ok.sum() < 200:
             return
         z1 = classifier(encoder(_normalised(edited))[1], images.shape[-2:])
-        drop = (_margin(logits) - _margin(z1))[ok][::16].float().cpu()
+        drop = (_margin(logits, self.tree) - _margin(z1, self.tree))[ok][::16].float().cpu()
         self.drops.append(drop)
         self.delta = float(torch.cat(list(self.drops)).median())
 
@@ -192,7 +203,7 @@ class PhenologyCorrection:
             return out
         if self.delta == 0:
             return teacher_logits
-        out = teacher_logits.clone(); out[:, TREE] += self.delta
+        out = teacher_logits.clone(); out[:, self.tree] += self.delta
         return out
 
     @torch.no_grad()
@@ -203,9 +214,9 @@ class PhenologyCorrection:
         x = _pixels(student_input)
         pred = aligned_teacher_logits.argmax(1)
         pasted = mix_label != 255
-        tree = ((pred == TREE) & ~pasted) | (mix_label == TREE)
+        tree = ((pred == self.tree) & ~pasted) | (mix_label == self.tree)
         ground = torch.zeros_like(tree)
-        for c in GROUND:
+        for c in self.ground:
             ground |= pred == c
         ground &= ~pasted & valid
         b = x.shape[0]
@@ -227,7 +238,7 @@ class PhenologyCorrection:
                 for m, mode in modes:
                     m.training = mode
             plausible = torch.zeros_like(ok)
-            for c in VEGETATION:
+            for c in self.veg:
                 plausible |= pred_edit == c
             self.c1_rejected += int((ok & ~plausible).sum())
             ok &= plausible
@@ -238,7 +249,7 @@ class PhenologyCorrection:
     def protected_labels(self, mix_label):
         if not self.s['protect_pasted_tree']:
             return None
-        return torch.where(mix_label == TREE, mix_label, torch.full_like(mix_label, 255))
+        return torch.where(mix_label == self.tree, mix_label, torch.full_like(mix_label, 255))
 
     def _save(self, iteration):
         state = dict(delta=self.delta, last_update=self.last_update, drops=[d.tolist() for d in self.drops])
