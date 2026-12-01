@@ -1,78 +1,92 @@
 #!/usr/bin/env python3
-"""Collect every run's result files into one small folder (results/) plus results.zip, to send to the supervisor.
+"""Collect the rs_bench_v2 results into results/ and results.zip (small: no checkpoints) to send back.
 
-  python collect_results.py            # reads ./runs, writes ./results/ and ./results.zip
+  python collect_results.py            # reads ./runs_v2, writes ./results/ and ./results.zip
 
-results/summary.md lists each run with its status and peak / last mIoU6 (also for runs still in progress).
-Per run it copies report/PEAK_AND_ENDPOINT.md, report/peak_and_endpoint.json and RUN_STATE.json (no checkpoints).
+results/summary.md, one table per benchmark: test mIoU at the dev-selected checkpoint and at the last evaluation
+(mean +- std over finished seeds), the dev mIoU that selected it, and the status of every run (unfinished runs
+show their curve so far). Per run it copies report/*, RUN_STATE.json and, for the gate, gate.json.
 """
 import argparse
 import json
 import shutil
+import statistics
 import zipfile
 from pathlib import Path
 
 
-def curve_points(run):
+def load(path):
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+def curve(run):
     for stage in ('warm', 'snd'):
-        f = run/stage/'evaluation_curve.jsonl'
-        if f.is_file():
-            pts = [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
-            return [(p['iteration'], 100*p['metrics']['miou']) for p in pts]
+        path = run / stage / 'evaluation_curve.jsonl'
+        if path.is_file():
+            return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     return []
 
 
-def summarize(run):
-    state = {}
-    if (run/'RUN_STATE.json').is_file():
-        state = json.loads((run/'RUN_STATE.json').read_text())
-    pts = curve_points(run)
-    row = dict(status=state.get('status', 'unknown' if pts else 'not started'), peak='', last='', evals=max(len(pts)-1, 0))
-    rep = run/'report/peak_and_endpoint.json'
-    if rep.is_file():  # final numbers
-        j = json.loads(rep.read_text())
-        if 'peak' in j:  # baseline runner format
-            peak, last = (j['peak']['iteration'], j['peak']['miou6']), (j['last']['iteration'], j['last']['miou6'])
-        else:  # DT-ST / PIC-ST format: {arm_seed: report}
-            j = next(iter(j.values()))
-            peak = (j['peak']['iteration'], 100*j['peak']['metrics']['miou'])
-            last = (j['endpoint']['iteration'], 100*j['endpoint']['metrics']['miou'])
-    elif pts:  # in progress: from the evaluation curve so far
-        peak, last = max(pts, key=lambda p: p[1]), pts[-1]
-    else:
-        return row
-    row.update(peak=f'{peak[1]:.2f} ({peak[0]})', last=f'{last[1]:.2f} ({last[0]})')
-    return row
+def fmt(values):
+    values = [v for v in values if v is not None]
+    if not values:
+        return ''
+    if len(values) == 1:
+        return f'{values[0]:.2f}'
+    return f'{statistics.mean(values):.2f} ± {statistics.stdev(values):.2f} (n={len(values)})'
 
 
 def main():
     here = Path(__file__).resolve().parent
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--runs', type=Path, default=here/'runs')
-    ap.add_argument('--out', type=Path, default=here/'results')
+    ap.add_argument('--runs', type=Path, default=here / 'runs_v2')
+    ap.add_argument('--out', type=Path, default=here / 'results')
     a = ap.parse_args()
     shutil.rmtree(a.out, ignore_errors=True)
     a.out.mkdir(parents=True)
-    lines = ['| setting | experiment | status | evals done | peak mIoU6 (iter) | last mIoU6 (iter) |',
-             '|---|---|---|---:|---|---|']
-    for run in sorted(a.runs.glob('*/*/seed1')):
-        setting, exp = run.parent.parent.name, run.parent.name
-        r = summarize(run)
-        lines.append(f"| {setting} | {exp} | {r['status']} | {r['evals']} | {r['peak']} | {r['last']} |")
-        dest = a.out/setting/exp
-        for rel in ('report/PEAK_AND_ENDPOINT.md', 'report/peak_and_endpoint.json', 'RUN_STATE.json'):
-            if (run/rel).is_file():
-                dest.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(run/rel, dest/Path(rel).name)
-    note = ('\nPeak is selected with target-eval labels (disclosed); "last" is the latest evaluation. '
-            'Unfinished runs show the curve so far.\n')
-    (a.out/'summary.md').write_text('\n'.join(lines)+'\n'+note, encoding='utf-8', newline='\n')
-    with zipfile.ZipFile(here/'results.zip', 'w', zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(a.out.rglob('*')):
-            if f.is_file():
-                z.write(f, f.relative_to(a.out.parent))
+    lines = ['# rs_bench_v2 results', '',
+             'Test = official target test split; the checkpoint is selected on the labelled target dev split.', '']
+    for bench in sorted(p for p in a.runs.glob('*') if p.is_dir()):
+        lines += [f'## {bench.name}', '']
+        gate = load(bench / 'gate' / 'gate.json')
+        if gate:
+            lines += [f"Gate G: enabled = {gate['enabled'] or 'none'}; dev gains = "
+                      + ', '.join(f'{k} {v:+.2f}' for k, v in gate['gain'].items()), '']
+            (a.out / bench.name).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(bench / 'gate' / 'gate.json', a.out / bench.name / 'gate.json')
+        lines += ['| method | status per seed | test mIoU @dev-selected | test mIoU last | dev mIoU @selected |',
+                  '|---|---|---|---|---|']
+        for job in sorted(p for p in bench.glob('*') if p.is_dir() and p.name not in ('gate', 'source')):
+            selected, last, dev, status = [], [], [], []
+            for run in sorted(job.glob('seed*')):
+                state = load(run / 'RUN_STATE.json') or {}
+                report = load(run / 'report' / 'peak_and_endpoint.json')
+                if report and state.get('status') == 'finished':
+                    selected.append(report['dev_selected'].get('test_miou'))
+                    last.append(report['last'].get('test_miou'))
+                    dev.append(report['dev_selected']['dev_miou'])
+                    status.append(f"{run.name}: finished")
+                else:
+                    points = curve(run)
+                    note = state.get('status', 'not started')
+                    if points:
+                        best = max(points, key=lambda p: p['metrics']['miou'])
+                        test = best.get('metrics_test') or {}
+                        note += f" (it {points[-1]['iteration']}, so far test {100 * test.get('miou', float('nan')):.2f})"
+                    status.append(f'{run.name}: {note}')
+                dest = a.out / bench.name / job.name / run.name
+                for rel in ('report/PEAK_AND_ENDPOINT.md', 'report/peak_and_endpoint.json', 'RUN_STATE.json'):
+                    if (run / rel).is_file():
+                        dest.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(run / rel, dest / Path(rel).name)
+            lines.append(f"| {job.name} | {'; '.join(status)} | {fmt(selected)} | {fmt(last)} | {fmt(dev)} |")
+        lines.append('')
+    (a.out / 'summary.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    with zipfile.ZipFile(here / 'results.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(a.out.rglob('*')):
+            if path.is_file():
+                archive.write(path, path.relative_to(a.out.parent))
     print('\n'.join(lines))
-    print(f'\nWrote {a.out} and {here/"results.zip"}')
 
 
 if __name__ == '__main__':

@@ -36,8 +36,8 @@ python -c 'import torch; print("torch", torch.__version__, "CUDA", torch.version
 python -m pip install -r "$root/requirements.txt"
 
 cd "$root"
-python download_data.py          # about 6.6 GB into ./data
-for f in data/source_40000.pth data/gsd_sfuda_b2_irrg_v1 data/siamseg_sfuda_b2_v1 data/snd_warm; do
+python download_data.py          # rs_bench_v2 (about 12 GB) + source_40000.pth + public MiT-B2 / Real-ESRGAN weights
+for f in data/source_40000.pth data/rs_bench_v2/benchmarks data/mit_b2_20220624-66e8bf70.pth data/RealESRGAN_x4plus.pth; do
     [[ -e "$f" ]] || { echo "Missing after download: $f" >&2; exit 1; }
 done
 echo 'Setup complete. Next: bash run_all.sh'
