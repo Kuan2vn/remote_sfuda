@@ -1,52 +1,55 @@
-# PIC-ST and SFDA baselines (VH → PD)
+# PIC-ST and SFDA baselines for remote-sensing segmentation (rs_bench_v2)
 
-Internal copy for the authors. Source-free domain adaptation from ISPRS Vaihingen (IRRG) to Potsdam, SegFormer-B2.
-Method details: [docs/METHODS.md](docs/METHODS.md). Results: [docs/RESULTS.md](docs/RESULTS.md).
+Internal copy for the authors. Source-free domain adaptation, SegFormer-B2, five benchmarks.
+Method details: [docs/METHODS.md](docs/METHODS.md). Protocol: [docs/PROTOCOL_V2.md](docs/PROTOCOL_V2.md).
 Needs Linux with one NVIDIA GPU and conda (Miniforge, Miniconda or Anaconda in the home folder, or a loaded conda module).
 
 ## 1. Setup (once)
 
-Downloads the Hugging Face dataset `kuan2/picst-rs-sfda-data`. No token is needed while it is public; otherwise put a read token (ask the owner) in `.env`: `echo 'HF_TOKEN=hf_xxx' > .env`.
-
 ```bash
-bash setup.sh        # conda env "picst" (Python 3.11), requirements, ~6.6 GB data into ./data
+bash setup.sh        # conda env "picst" (Python 3.11), requirements, ~12 GB data into ./data, public weights
 ```
 
-On Pascal GPUs (e.g. P100) use `TORCH_CUDA=cu126 bash setup.sh`: the default torch build (CUDA 12.8) does not support them.
-
-If the Hugging Face download is blocked by a firewall, copy the dataset files to the machine some other way, then run `python download_data.py --from-dir <folder>` (checksums are still verified).
+- On Pascal GPUs (e.g. P100) use `TORCH_CUDA=cu126 bash setup.sh`: the default torch build (CUDA 12.8) does not support them.
+- Data come from the Hugging Face dataset `kuan2/picst-rs-sfda-data` (no token while it is public; otherwise put `HF_TOKEN=hf_xxx` in `.env`).
+- If Hugging Face is blocked by a firewall, copy the files to the machine some other way and run `python download_data.py --from-dir <folder>` (checksums are still verified).
 
 ## 2. Run
 
-**SLURM cluster (ALICE3), no separate setup needed:** edit `--account` and `--mail-user` in `run_alice.sbatch`, then `sbatch run_alice.sbatch`. It does the one-time setup (with the Pascal torch build), then runs the default jobs one after another on one P100; details are in the file header.
-
-**One GPU machine:** inside tmux on the GPU node:
+**SLURM (ALICE3):** edit `--account` and `--mail-user` in `run_alice.sbatch`, then `sbatch run_alice.sbatch`. It does the setup, then runs every job one after another. To use several GPUs, submit one job per benchmark:
 
 ```bash
-bash run_all.sh      # runs the pending jobs one after another; re-run to resume; finished jobs are skipped
+sbatch --export=ALL,BENCHMARKS=pd2vh_irrg run_alice.sbatch
 ```
 
-Default jobs: `s3t_sfda`, `stcgn`, `snd` on IRRG; `dtst`, `stable_st`, `s3t_sfda`, `stcgn` on RGB. Options:
+**One GPU machine**, inside tmux:
 
 ```bash
-JOBS="picst:irrg dtst:irrg" bash run_all.sh   # custom list (method:setting)
-HOURS=10 bash run_all.sh                      # pause each run at its next evaluation after ~10 h (minimum 0.25); re-run to resume
+bash run_all.sh      # finished jobs are skipped; rerun to resume an unfinished one
 ```
 
-`--setting` is `irrg` (PD IRRG, main) or `rgb` (PD RGB). Methods: `picst`, `picst_v1`, `picst_c0`, `picst_c1`, `dtst`, `snd`, `stable_st`, `s3t_sfda`, `stcgn`.
-`snd` is IRRG only (its warm stage is IRRG). A single job: `python run.py --method stcgn --setting irrg`
-(St-CGN automatically runs its source warm-up, 2000 updates on source chips, first, then adapts).
+Options: `BENCHMARKS="vh2pd_irrg vh2pd_rgb"`, `JOBS="dtst picst"`, `SEEDS="2 3"`, `HOURS=40` (pause each run at its next evaluation after 40 h).
+
+| Benchmark | Source → target | Source model |
+|---|---|---|
+| `vh2pd_irrg` | Vaihingen IRRG → Potsdam IRRG file | `data/source_40000.pth` |
+| `vh2pd_rgb` | Vaihingen IRRG → Potsdam RGB | `data/source_40000.pth` |
+| `pd2vh_irrg` | Potsdam IRRG file → Vaihingen IRRG | trained by job `source` |
+| `pdrgb2vh` | Potsdam RGB → Vaihingen IRRG | trained by job `source` |
+| `loveda_r2u` | LoveDA rural → urban | trained by job `source` |
+
+Jobs per benchmark (in order): `source`, `gate` (PIC-ST gate G), then `dtst`, `picst`, `picst_c0`, `stable_st`, `picst_stable`, `s3t_sfda`, `picst_s3t`, `snd`, `prosfda`, `stcgn`, `dgle`. Gate-free PIC-ST variants: `picst_tree`, `picst_veg`. A single job:
+
+```bash
+python code/scripts/run_v2.py --job picst --benchmark vh2pd_irrg --seed 1
+```
 
 ## 3. Results to send
 
 ```bash
-python collect_results.py     # also run automatically after every job in run_all.sh
+python collect_results.py     # also run automatically after every job
 ```
 
-Send `results.zip` (a few KB; no checkpoints). It holds `results/summary.md`, one row per run with status, number of evaluations done, and peak / last mIoU6 (runs still in progress show the curve so far), plus each run's `PEAK_AND_ENDPOINT.md`, `peak_and_endpoint.json` and `RUN_STATE.json` under `results/<setting>/<experiment>/`. Full outputs stay in `runs/<setting>/<experiment>/seed1/`.
+Send `results.zip` (small; no checkpoints). `results/summary.md` has one table per benchmark: test mIoU at the dev-selected checkpoint and at the last evaluation (mean ± std over seeds), and the status of every run.
 
-Evaluate a checkpoint:
-
-```bash
-python run.py --method eval --setting irrg --checkpoint <path/to/checkpoint.pth>
-```
+The earlier single-benchmark release (`run.py`, `python download_data.py --set v1`) is kept for reference only.

@@ -107,3 +107,36 @@ No public code; re-implemented from the paper. Two stages.
 - **DvPEF.** L_kld = KL(P_t ‖ P_s), plus the marginal-entropy term on (P_t + P_s)/2. Weights: λ_ent 0.1, λ_kld 0.9.
 - **Prototype refresh.** Every 1000 updates, prototypes become the mean target feature of accepted pseudo-labels. The paper says "updated every 1000 iterations" without the rule.
 - **Not used:** ASGCF, a DeepLabV3+ decoder module. All methods keep the same B2 architecture.
+
+## ProSFDA (Wang et al., arXiv 2509.16942), job `prosfda`
+
+Re-implemented from the paper; the authors' repository has no training code yet. Code: `code/scripts/rs_baselines.py`, class `ProSFDA`.
+- **Teacher:** mean teacher, EMA 0.99 every update; no dynamic teacher, no paste, no negative learning.
+- **Prototypes:** teacher-probability-weighted mean of teacher decoder features over target-train at start (Eq. 2), then a per-batch EMA 0.99 (Eq. 3).
+- **Weighted CE (Eq. 6):** pixel weight = cosine between the teacher feature and the prototype of the teacher label (Eq. 4). It is clamped at 0, because a negative weight is undefined in Eq. 6.
+- **Prototype loss (Eq. 7/9):** label y_p from the nearest prototype (Eq. 5). Teacher and prototype labels are resolved by the top-1/top-2 ratio (Eq. 8). The student's prototype similarities pass a softmax with temperature 0.1 and get cross-entropy toward that label.
+- **Choices where the paper is silent (disclosed):**
+  - Eq. 7 takes the log of a cosine, which can be ≤ 0; the softmax with temperature 0.1 replaces it;
+  - the loss weight is 1;
+  - prototypes are initialised from 512 target-train images.
+
+## DGLE (Liu et al., arXiv 2509.18502), job `dgle`
+
+Re-implementation on the shared MiT-B2 (`code/train_DGLE_remote.py`, `code/scripts/dgle.py`; DDP and Real-ESRGAN code under Apache-2.0 / BSD-3, see `code/references/dgle`).
+- **Per round:**
+  1. Real-ESRGAN enhancement (official x4plus weights);
+  2. classwise percentile seeds (0.6) from the original and enhanced views, fused by agreement;
+  3. a DDP diffusion decoder on an ImageNet MiT-B2, trained on the seeds;
+  4. 3-step DDIM propagation to dense labels;
+  5. refinement of the segmenter.
+- **Rounds:** 4, each starting from the previous refinement.
+- **Engineering budgets (the paper does not give them):** diffusion 20 epochs, refinement 10 epochs.
+- **Differences from the paper:** the paper uses DeepLabV2-R101 and its own Potsdam split; here everything runs on the shared B2 and the rs_bench_v2 splits. The checkpoint is selected on dev over all refinement evaluations.
+
+## Host-grid arms
+
+`picst_stable` and `picst_s3t` add PIC-ST (G, C0, C1, unchanged) to the Stable-ST and S3T-SFDA hosts. With S3T, C0 shifts the teacher logits that S3T turns into pseudo-labels, and C1 edits the student input S3T consumes. `picst_c0*` drop C1.
+
+## Gate-free PIC-ST variants
+
+`picst_tree` and `picst_veg` read no target labels at all: C0 on a fixed a-priori class set (tree; or tree + low vegetation, forest + agriculture on LoveDA), with plausible C1 on tree (forest on LoveDA).
