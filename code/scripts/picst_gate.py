@@ -40,6 +40,7 @@ def main():
     ap.add_argument('--template', type=Path, default=ROOT / 'kaggle_settings/pheno_c0_c1plaus.json')
     ap.add_argument('--train-sample', type=int, default=240)
     ap.add_argument('--device', default='cuda')
+    ap.add_argument('--eval-split', default='target_dev', help='diagnostics only; the registered gate reads target_dev')
     a = ap.parse_args()
     spec = benchmark.set_root(a.data_root)
     device = torch.device(a.device)
@@ -67,7 +68,7 @@ def main():
                 drops[c].append((_margin(z, c) - _margin(logits_of(_normalised(edited)), c))[ok][::16].cpu().numpy())
     delta = {c: float(np.median(np.concatenate(v))) if v else None for c, v in drops.items()}
 
-    dev = EvaluationImages(a.data_root, 'target_dev', NC(), 0, 0)
+    dev = EvaluationImages(a.data_root, a.eval_split, NC(), 0, 0)
     offsets = {'zero': {}}
     for c, d in delta.items():
         if d is not None:
@@ -109,7 +110,7 @@ def main():
                   candidates={names[c]: [names[g] for g in gr] for c, gr in candidates.items()},
                   delta_hat={names[c]: d for c, d in delta.items()}, dev_miou=miou,
                   gain={names[c]: g for c, g in gains.items()}, enabled=[names[c] for c in enabled],
-                  dev_images=len(dev), train_images_for_delta=len(rows), labels_read='target_dev only')
+                  dev_images=len(dev), train_images_for_delta=len(rows), labels_read=a.eval_split + ' only')
     (a.output / 'gate.json').write_text(json.dumps(record, indent=2) + '\n')
     if not enabled:
         settings = {'enabled': []}

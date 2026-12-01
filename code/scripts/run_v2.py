@@ -34,23 +34,22 @@ POLICY = dict(name='rs_bench_v2_dev_no_improvement', mode='no_improvement', metr
               require_continuing_decline=False, eval_period=1000, max_updates=HARD_MAX,
               cap=CAP, rising_cap_rule='continue while the cap evaluation is a new dev peak; stop at first decline',
               target_labels_used_for_stopping='target_dev only')
-# job -> (recipe, host dtst settings, baseline settings or None, uses PIC-ST settings: None | 'full' | 'c0')
+# job -> (recipe, host dtst settings, baseline settings or None, PIC-ST mode or None)
 ADAPT = {
     'dtst':          ('recipe_v2.json', 'dtst.json', None, None),
     'stable_st':     ('recipe_stable_st_v2.json', 'dtst_stable_st.json', None, None),
     's3t_sfda':      ('recipe_v2.json', 'dtst_s3t.json', 's3t_sfda.json', None),
     'prosfda':       ('recipe_v2.json', 'dtst_prosfda.json', 'prosfda.json', None),
     'stcgn':         ('recipe_v2.json', 'dtst_stcgn.json', 'stcgn', None),
-    'picst':         ('recipe_v2.json', 'dtst.json', None, 'full'),
-    'picst_c0':      ('recipe_v2.json', 'dtst.json', None, 'c0'),
-    'picst_stable':  ('recipe_stable_st_v2.json', 'dtst_stable_st.json', None, 'full'),
-    'picst_c0_stable': ('recipe_stable_st_v2.json', 'dtst_stable_st.json', None, 'c0'),
-    'picst_s3t':     ('recipe_v2.json', 'dtst_s3t.json', 's3t_sfda.json', 'full'),
-    'picst_c0_s3t':  ('recipe_v2.json', 'dtst_s3t.json', 's3t_sfda.json', 'c0'),
-    # Gate-free variants (no target labels at all): fixed a-priori classes, same C0/C1 operators.
-    'picst_tree':    ('recipe_v2.json', 'dtst.json', None, 'tree'),
-    'picst_veg':     ('recipe_v2.json', 'dtst.json', None, 'veg'),
 }
+# PIC-ST on every host. Modes: 'full' / 'c0' use gate G's classes (C0+C1 / C0 only); 'tree', 'veg', 'c0_tree' read no
+# target labels at all (fixed a-priori classes; 'c0_tree' drops C1). Job names: picst[_<mode>][_<host>].
+PICST_HOSTS = {'': ('recipe_v2.json', 'dtst.json', None),
+               '_stable': ('recipe_stable_st_v2.json', 'dtst_stable_st.json', None),
+               '_s3t': ('recipe_v2.json', 'dtst_s3t.json', 's3t_sfda.json')}
+for _mode, _tag in (('full', ''), ('c0', '_c0'), ('tree', '_tree'), ('veg', '_veg'), ('c0_tree', '_c0_tree')):
+    for _host, (_recipe, _dtst, _baseline) in PICST_HOSTS.items():
+        ADAPT[f'picst{_tag}{_host}'] = (_recipe, _dtst, _baseline, _mode)
 JOBS = ('source', 'gate', 'snd', 'dgle', *ADAPT)
 
 
@@ -194,15 +193,17 @@ def common(args, run, source, settings_dir=S):
 
 
 def picst_settings(args, mode, run):
-    if mode in ('tree', 'veg'):  # fixed a-priori classes; no gate, no target labels
+    if mode in ('tree', 'veg', 'c0_tree'):  # fixed a-priori classes; no gate, no target labels
         from scripts.picst_gate import CANDIDATES, C1_PREFERENCE
         classes = len(json.loads((args.root / 'metadata.json').read_text())['classes'])
         candidates, tree = CANDIDATES[classes], C1_PREFERENCE[classes]
         settings = json.loads((S / 'pheno_c0_c1plaus.json').read_text())
         settings.pop('c0_classes', None)
-        chosen = [tree] if mode == 'tree' else sorted(candidates, key=lambda c: c != tree)
+        chosen = [tree] if mode in ('tree', 'c0_tree') else sorted(candidates, key=lambda c: c != tree)
         settings.update(c0_classes=[[c, list(candidates[c])] for c in chosen], tree_class=tree,
                         ground_classes=list(candidates[tree]), vegetation_classes=sorted(candidates))
+        if mode == 'c0_tree':
+            settings.update(c1=False, c1_plausible=False)
         path = run / 'picst_settings.json'
         write_json(path, settings)
         return path
@@ -288,12 +289,16 @@ def job_snd(args, run):
     """Author SND: warm stage (fixed 20000 updates, no stopping) then the SND stage from source weights + warm banks."""
     source = source_of(args)
     base = [sys.executable, '-u', str(CODE / 'train_SND_remote.py')]
-    flags = ['--protocol', 'siamseg_sfuda_b2_v1', '--config', str(S / 'recipe.json')] + common(args, run, source)
-    if not any((run / 'warm' / n).exists() for n in ('complete.json',)):
-        outcome = supervise(args, run, 'warm', 'train_SND_remote.py', base + ['warm'] + flags, stop=False)
+    # The warm stage has its own output (as in the author pipeline): the SND stage's protocol adds the warm hashes.
+    warm_run = run / 'warm_stage'
+    flags = ['--protocol', 'siamseg_sfuda_b2_v1', '--config', str(S / 'recipe.json')]
+    if not (warm_run / 'warm' / 'complete.json').exists():
+        warm_run.mkdir(parents=True, exist_ok=True)
+        outcome = supervise(args, warm_run, 'warm', 'train_SND_remote.py',
+                            base + ['warm'] + flags + common(args, warm_run, source), stop=False)
         if outcome == 'paused':
             return state(run, 'paused', note='warm stage paused; rerun to resume')
-    cmd = base + ['snd', '--snd-init', 'source', '--warm-checkpoint', str(run / 'warm' / 'last.pth')] + flags
+    cmd = base + ['snd', '--snd-init', 'source', '--warm-checkpoint', str(warm_run / 'warm' / 'last.pth')] + flags +         common(args, run, source)
     outcome = supervise(args, run, 'snd', 'train_SND_remote.py', cmd)
     if outcome == 'paused':
         return state(run, 'paused', note='SND stage paused; rerun to resume')

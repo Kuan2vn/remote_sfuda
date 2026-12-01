@@ -255,6 +255,7 @@ def generate_seeds(args, images, sr_directory, round_dir, initial, signature):
         (directory / 'complete.json').unlink()
         raise RuntimeError('No fused seeds; cannot train diffusion')
     arrays.clear()
+    array = None  # the flush loop's variable still maps the last volume; Windows cannot unlink a mapped file
     # Raw confidence volumes are several GB; only fused seed PNGs are reused.
     for path in files:
         path.unlink()

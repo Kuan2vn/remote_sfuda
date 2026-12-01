@@ -133,10 +133,16 @@ Re-implementation on the shared MiT-B2 (`code/train_DGLE_remote.py`, `code/scrip
 - **Engineering budgets (the paper does not give them):** diffusion 20 epochs, refinement 10 epochs.
 - **Differences from the paper:** the paper uses DeepLabV2-R101 and its own Potsdam split; here everything runs on the shared B2 and the rs_bench_v2 splits. The checkpoint is selected on dev over all refinement evaluations.
 
-## Host-grid arms
+## PIC-ST arms (all queued)
 
-`picst_stable` and `picst_s3t` add PIC-ST (G, C0, C1, unchanged) to the Stable-ST and S3T-SFDA hosts. With S3T, C0 shifts the teacher logits that S3T turns into pseudo-labels, and C1 edits the student input S3T consumes. `picst_c0*` drop C1.
+Every PIC-ST mode runs on each host: DT-ST (no suffix), Stable-ST (`_stable`) and S3T-SFDA (`_s3t`). With S3T, C0 shifts the teacher logits that S3T turns into pseudo-labels, and C1 edits the student input S3T consumes.
 
-## Gate-free PIC-ST variants
+| Mode (job prefix) | Classes for C0 | C1 | Target labels read |
+|---|---|---|---|
+| `picst` | chosen by gate G | plausible C1 | target_dev (gate only) |
+| `picst_c0` | chosen by gate G | off | target_dev (gate only) |
+| `picst_tree` | tree (forest on LoveDA), fixed a priori | plausible C1 on tree/forest | none |
+| `picst_veg` | tree + low vegetation (forest + agriculture on LoveDA) | plausible C1 on tree/forest | none |
+| `picst_c0_tree` | tree (forest on LoveDA) | off | none |
 
-`picst_tree` and `picst_veg` read no target labels at all: C0 on a fixed a-priori class set (tree; or tree + low vegetation, forest + agriculture on LoveDA), with plausible C1 on tree (forest on LoveDA).
+The gate-free modes read no target labels at all. A gate arm is recorded as `not_applicable` (it equals its host) when G enables no class.

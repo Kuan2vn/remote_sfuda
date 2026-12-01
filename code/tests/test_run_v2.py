@@ -54,12 +54,13 @@ class PicstSettings(unittest.TestCase):
                 run = Path(tmp) / 'run'
                 run.mkdir()
                 args = SimpleNamespace(root=root, runs=Path(tmp) / 'runs', benchmark='bench')
-                for mode in ('tree', 'veg'):
+                for mode in ('tree', 'veg', 'c0_tree'):
                     s = json.loads(run_v2.picst_settings(args, mode, run).read_text())
                     validate_phenology(s)
                     self.assertEqual(s['tree_class'], tree)
                     self.assertEqual(s['c0_classes'][0][0], tree)
-                    self.assertEqual(len(s['c0_classes']), 1 if mode == 'tree' else 2)
+                    self.assertEqual(len(s['c0_classes']), 2 if mode == 'veg' else 1)
+                    self.assertEqual(s['c1'], mode != 'c0_tree')
         benchmark._SPEC = None
 
     def test_gate_off_means_not_applicable(self):
@@ -70,6 +71,18 @@ class PicstSettings(unittest.TestCase):
             (gate / 'picst_settings.json').write_text(json.dumps({'enabled': []}))
             args = SimpleNamespace(root=root, runs=Path(tmp) / 'runs', benchmark='bench')
             self.assertIsNone(run_v2.picst_settings(args, 'full', Path(tmp)))
+
+
+class Queue(unittest.TestCase):
+    def test_default_queue_jobs_exist(self):
+        import re
+        text = (Path(__file__).resolve().parents[2] / 'run_all.sh').read_text()
+        names = ' '.join(re.findall(r'^(?:main|variants)="([^"]+)"', text, re.M)).split()
+        self.assertEqual(len(names), 22)
+        self.assertEqual(len(set(names)), len(names))
+        self.assertFalse(set(names) - set(run_v2.JOBS))
+        picst = [n for n in run_v2.ADAPT if n.startswith('picst')]
+        self.assertEqual(sorted(picst), sorted(n for n in names if n.startswith('picst')))
 
 
 class BenchmarkDescription(unittest.TestCase):

@@ -31,3 +31,4 @@ official archives (`code/configs/benchmarks.json`).
   - hard maximum 30000 updates.
 - **Report:** test mIoU (and per-class IoU) at the dev-selected checkpoint, and at the actual last evaluation. Several seeds are reported as mean ± std.
 - **PIC-ST gate G:** decided once per benchmark from the source model on dev only (`code/scripts/picst_gate.py`). Rule: enable a vegetation class when its forecast dev gain is ≥ +1 mIoU, and the joint forecast must be ≥ the best single class. When no class passes, PIC-ST equals its host on that benchmark.
+- **Gate-free PIC-ST arms** (`picst_tree*`, `picst_veg*`, `picst_c0_tree*`) fix the classes a priori and read no target labels; all arms are queued on all three hosts.

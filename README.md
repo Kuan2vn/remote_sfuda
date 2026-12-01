@@ -38,7 +38,7 @@ Options: `BENCHMARKS="vh2pd_irrg vh2pd_rgb"`, `JOBS="dtst picst"`, `SEEDS="2 3"`
 | `pdrgb2vh` | Potsdam RGB → Vaihingen IRRG | trained by job `source` |
 | `loveda_r2u` | LoveDA rural → urban | trained by job `source` |
 
-Jobs per benchmark (in order): `source`, `gate` (PIC-ST gate G), then `dtst`, `picst`, `picst_c0`, `stable_st`, `picst_stable`, `s3t_sfda`, `picst_s3t`, `snd`, `prosfda`, `stcgn`, `dgle`. Gate-free PIC-ST variants: `picst_tree`, `picst_veg`. A single job:
+Jobs per benchmark (in order): `source`, `gate` (PIC-ST gate G), then the hosts with their main PIC-ST arms and the other baselines (`dtst`, `picst_tree`, `picst`, `stable_st`, `picst_tree_stable`, `picst_stable`, `s3t_sfda`, `picst_tree_s3t`, `picst_s3t`, `snd`, `prosfda`, `stcgn`, `dgle`), then the PIC-ST variants on all three hosts (`picst_veg*`, `picst_c0_tree*`, `picst_c0*`). PIC-ST job names are `picst[_<mode>][_<host>]`; see `docs/METHODS.md`. Gate arms (`picst`, `picst_c0*`) finish immediately as `not_applicable` when G enables no class. A single job:
 
 ```bash
 python code/scripts/run_v2.py --job picst --benchmark vh2pd_irrg --seed 1

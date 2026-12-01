@@ -10,8 +10,11 @@ set -o pipefail    # no -u: conda's (de)activate hooks read unset variables
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 benchmarks=${BENCHMARKS:-"vh2pd_irrg vh2pd_rgb pd2vh_irrg pdrgb2vh loveda_r2u"}
 seeds=${SEEDS:-1}
-# Order inside a benchmark: hosts and their PIC-ST arms first, then the other baselines, DGLE (slowest) last.
-methods=${JOBS:-"dtst picst picst_c0 stable_st picst_stable s3t_sfda picst_s3t snd prosfda stcgn dgle"}
+# Order inside a benchmark: each host with its main PIC-ST arms (label-free tree, gate G), the other baselines,
+# then the PIC-ST variants/ablations on all three hosts. Gate arms finish instantly when G enables no class.
+main="dtst picst_tree picst stable_st picst_tree_stable picst_stable s3t_sfda picst_tree_s3t picst_s3t snd prosfda stcgn dgle"
+variants="picst_veg picst_veg_stable picst_veg_s3t picst_c0_tree picst_c0_tree_stable picst_c0_tree_s3t picst_c0 picst_c0_stable picst_c0_s3t"
+methods=${JOBS:-"$main $variants"}
 hours=${HOURS:-1000000}
 
 env_name=${CONDA_ENV:-picst}
