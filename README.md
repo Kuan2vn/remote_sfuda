@@ -16,19 +16,23 @@ bash setup.sh        # conda env "picst" (Python 3.11), requirements, ~12 GB dat
 
 ## 2. Run
 
-**SLURM (ALICE3):** edit `--account` and `--mail-user` in `run_alice.sbatch`, then `sbatch run_alice.sbatch`. It does the setup, then runs every job one after another. To use several GPUs, submit one job per benchmark:
+**Current queue (since 2026-12-22): the probes.** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node, now runs only:
+
+1. the inference-only probes of [docs/PROBES_GENERALIZATION.md](docs/PROBES_GENERALIZATION.md) that need no new model;
+2. the one source model they still need (`pd2vh_irrg`, job `source`);
+3. the remaining probes.
+
+- **Results:** send `probes_v2.zip`, refreshed after step 1 and at the end.
+- **Rerunning:** finished steps are skipped. A second job started while one runs exits at once.
+- **The suite is paused:** run_all.sh and run_alice.sbatch do not start the rs_bench_v2 suite below.
+
+**The rs_bench_v2 suite (paused).** On one GPU machine, inside tmux:
 
 ```bash
-sbatch --export=ALL,BENCHMARKS=pd2vh_irrg run_alice.sbatch
+bash run_suite_v2.sh      # finished jobs are skipped; rerun to resume an unfinished one
 ```
 
-**One GPU machine**, inside tmux:
-
-```bash
-bash run_all.sh      # finished jobs are skipped; rerun to resume an unfinished one
-```
-
-Options: `BENCHMARKS="vh2pd_irrg vh2pd_rgb"`, `JOBS="dtst picst"`, `SEEDS="2 3"`, `HOURS=40` (pause each run at its next evaluation after 40 h).
+Options: `BENCHMARKS="vh2pd_irrg vh2pd_rgb"`, `JOBS="dtst picst"`, `SEEDS="2 3"`, `HOURS=40` (pause each run at its next evaluation after 40 h). To queue it through SLURM again, make the last line of `run_alice.sbatch` call `run_suite_v2.sh` instead of `run_all.sh`; submissions with `--export=ALL,BENCHMARKS=<name>` then run one benchmark each.
 
 | Benchmark | Source → target | Source model |
 |---|---|---|
@@ -46,8 +50,10 @@ python code/scripts/run_v2.py --job picst --benchmark vh2pd_irrg --seed 1
 
 ## 3. Results to send
 
+Probes: `probes_v2.zip` (see section 2). Suite:
+
 ```bash
-python collect_results.py     # also run automatically after every job
+python collect_results.py     # also run automatically after every job of run_suite_v2.sh
 ```
 
 Send `results_v2.zip` (small; no checkpoints). `results_v2/summary.md` has one table per benchmark: test mIoU at the dev-selected checkpoint and at the last evaluation (mean ± std over seeds), and the status of every run.

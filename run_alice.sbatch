@@ -1,11 +1,11 @@
 #!/bin/bash
-# ALICE3: runs the rs_bench_v2 suite one job after another on one P100.  Usage, from the repository folder:
+# ALICE3: runs run_all.sh on one P100. Since 2026-12-22 that is only the inference-only probes of
+# docs/PROBES_GENERALIZATION.md and the one source model they need; the rs_bench_v2 suite (run_suite_v2.sh) is paused.
+# Usage, from the repository folder:
 #   sbatch run_alice.sbatch
-# One benchmark per submission (several submissions then run in parallel, one GPU each):
-#   sbatch --export=ALL,BENCHMARKS=pd2vh_irrg run_alice.sbatch
 # Each run first updates the code from GitHub (git pull; this file is kept), then does the one-time setup if needed.
-# Resubmitting is safe: finished jobs are skipped, an unfinished one resumes.
-# results_v2.zip is refreshed after every job: send it.
+# Resubmitting is safe: finished steps are skipped, and a second job started while one runs exits at once.
+# probes_v2.zip is refreshed after the first probes and at the end: send it.
 
 #SBATCH --job-name=picst_sfda
 #SBATCH --account=MY_HPC_PROJECT
@@ -20,8 +20,9 @@
 #SBATCH --export=None
 
 # ---------- edit here ----------
+# BENCHMARKS, JOBS and SEEDS apply only to the paused suite (run_suite_v2.sh); run_all.sh ignores them.
 BENCHMARKS=${BENCHMARKS:-"vh2pd_irrg vh2pd_rgb pd2vh_irrg pdrgb2vh loveda_r2u"}   # run in this order
-JOBS=${JOBS:-""}     # empty = every method (see run_all.sh); e.g. "dtst picst stable_st"
+JOBS=${JOBS:-""}     # empty = every method (see run_suite_v2.sh); e.g. "dtst picst stable_st"
 SEEDS=${SEEDS:-1}
 TORCH_CUDA=cu126     # torch build for Pascal (P100) GPUs; also works on Ampere (A100)
 # -------------------------------
