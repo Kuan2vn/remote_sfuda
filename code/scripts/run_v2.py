@@ -261,6 +261,19 @@ def job_gate(args, run):
     state(run, 'finished', gate=json.loads((run / 'gate.json').read_text())['enabled'])
 
 
+def stcgn_warmup(args, run, source):
+    """St-CGN's own source warm-up; returns its checkpoint and the settings file that points to its prototypes."""
+    warm = run / 'warmup'
+    if not (warm / 'WARMUP_COMPLETE.json').exists():
+        subprocess.run([sys.executable, '-u', str(CODE / 'train_stcgn_warmup.py'), '--source-checkpoint', str(source),
+                        '--source-root', str(args.root), '--output', str(warm), '--workers', '2', '--seed', str(args.seed)],
+                       cwd=CODE, check=True, env=dict(os.environ, PYTHONPATH=str(CODE)))
+    settings = json.loads((S / 'stcgn.json').read_text())
+    settings['prototypes'] = str((warm / 'stcgn_prototypes.pt').resolve())
+    write_json(run / 'stcgn_resolved.json', settings)
+    return warm / 'stcgn_warmup.pth', run / 'stcgn_resolved.json'
+
+
 def job_adapt(args, run):
     recipe, host, baseline, pheno = ADAPT[args.job]
     source = source_of(args)
@@ -271,16 +284,8 @@ def job_adapt(args, run):
             return state(run, 'not_applicable', note='Gate G enabled no class on this benchmark: PIC-ST equals its host')
         extra += ['--pheno-config', str(path)]
     if baseline == 'stcgn':
-        warm = run / 'warmup'
-        if not (warm / 'WARMUP_COMPLETE.json').exists():
-            subprocess.run([sys.executable, '-u', str(CODE / 'train_stcgn_warmup.py'), '--source-checkpoint', str(source),
-                            '--source-root', str(args.root), '--output', str(warm), '--workers', '2', '--seed', str(args.seed)],
-                           cwd=CODE, check=True, env=dict(os.environ, PYTHONPATH=str(CODE)))
-        settings = json.loads((S / 'stcgn.json').read_text())
-        settings['prototypes'] = str((warm / 'stcgn_prototypes.pt').resolve())
-        write_json(run / 'stcgn_resolved.json', settings)
-        extra += ['--baseline-config', str(run / 'stcgn_resolved.json')]
-        source = warm / 'stcgn_warmup.pth'
+        source, settings = stcgn_warmup(args, run, source)
+        extra += ['--baseline-config', str(settings)]
     elif baseline:
         extra += ['--baseline-config', str(S / baseline)]
     cmd = [sys.executable, '-u', str(CODE / 'train_DTST_remote.py'), '--config', str(S / recipe),

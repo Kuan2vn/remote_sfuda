@@ -1,11 +1,11 @@
 #!/bin/bash
-# ALICE3: runs run_all.sh on one P100. Since 2026-12-22 that is only the inference-only probes of
-# docs/PROBES_GENERALIZATION.md and the one source model they need; the rs_bench_v2 suite (run_suite_v2.sh) is paused.
+# ALICE3: runs run_all.sh on one P100, i.e. the queue of docs/EXPERIMENTS_V3.md; the rs_bench_v2 suite
+# (run_suite_v2.sh) is paused.
 # Usage, from the repository folder:
 #   sbatch run_alice.sbatch
 # Each run first updates the code from GitHub (git pull; this file is kept), then does the one-time setup if needed.
-# Resubmitting is safe: finished steps are skipped, and a second job started while one runs exits at once.
-# probes_v2.zip is refreshed after the first probes and at the end: send it.
+# Resubmitting is safe: finished runs are skipped and interrupted ones resume. Several jobs may run at the same time (submit
+# them a few minutes apart): each takes the next free run. results_v3.zip is refreshed after every run: send it.
 
 #SBATCH --job-name=picst_sfda
 #SBATCH --account=MY_HPC_PROJECT
@@ -21,6 +21,7 @@
 
 # ---------- edit here ----------
 # BENCHMARKS, JOBS and SEEDS apply only to the paused suite (run_suite_v2.sh); run_all.sh ignores them.
+# To run only a part of the queue: export V3_ONLY='vh2pd_rgb/dtst'  (a regular expression on "block name").
 BENCHMARKS=${BENCHMARKS:-"vh2pd_irrg vh2pd_rgb pd2vh_irrg pdrgb2vh loveda_r2u"}   # run in this order
 JOBS=${JOBS:-""}     # empty = every method (see run_suite_v2.sh); e.g. "dtst picst stable_st"
 SEEDS=${SEEDS:-1}

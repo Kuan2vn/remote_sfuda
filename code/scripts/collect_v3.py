@@ -1,0 +1,337 @@
+"""Turn the finished runs of the v3 suite into the paper's tables and the verdict of the pre-registered rules.
+
+  python code/scripts/collect_v3.py      (the queue calls it after every job)
+
+Writes results_v3/RESULTS_V3.md, results_v3/results.json, the curves and logs behind them, and results_v3.zip (small: no
+checkpoints, no images). The rules and their thresholds are those of docs/EXPERIMENTS_V3.md, fixed before the first run.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import uuid
+from itertools import product
+from pathlib import Path
+
+import numpy as np
+
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE))
+from scripts.queue_v3 import DIFFERENT, HOSTS, build  # noqa: E402
+
+BENCHMARKS = (*DIFFERENT, 'loveda_r2u')
+TITLE = dict(vh2pd_rgb='VH→PD RGB', vh2pd_irrg='VH→PD IRRG', pd2vh_irrg='PD→VH IRRG', pdrgb2vh='PD RGB→VH',
+             love2pd='LoveDA→PD', love2vh='LoveDA→VH', loveda_r2u='LoveDA R→U', dtst='DT-ST', s3t='S3T-SFDA',
+             stable_st='Stable-ST', prosfda='ProSFDA', stcgn='St-CGN', snd='SND')
+ARM_ROWS = ('host', 'picst', 'gsd', 'bands', 'season', 'gsd_bands', 'gsd_season', 'bands_season', 'restored_only', 'aligned',
+            'source_reader', 'season_both', 'season_native', 'visible_kept', 'tta', 'reversed', 'picst_v2')
+OPERATORS = dict(vh2pd_rgb=('gsd', 'bands', 'season'), vh2pd_irrg=('gsd', 'bands', 'season'),
+                 pd2vh_irrg=('gsd', 'bands', 'season'), love2pd=('gsd', 'season'), love2vh=('gsd', 'bands'))
+RULES = dict(works_mean=2.0, works_isprs=1.0, works_positive=15, works_min=-1.0, works_cells=18, knowledge_gain=1.0,
+             knowledge_of=4, operator_effect=0.5, use_margin=-0.5)
+
+
+def score_of(matrix, classes, report):
+    """The reported score (%) of confusion matrices (..., C, C): mIoU over the classes present, or over `report`."""
+    m = np.asarray(matrix, dtype=float)
+    inter = np.diagonal(m, axis1=-2, axis2=-1)
+    union = m.sum(-1) + m.sum(-2) - inter
+    iou = np.divide(inter, union, out=np.full_like(inter, np.nan), where=union > 0)
+    if report:
+        iou = iou[..., [classes.index(c) for c in report]]
+    return 100 * np.nanmean(iou, axis=-1)
+
+
+def paired_interval(a, b, classes, report, draws=2000):
+    """95% interval of score(b) - score(a) when the test tiles are resampled, and the number of tiles that improve."""
+    tiles = sorted(set(a) & set(b))
+    A, B = (np.array([x[t] for t in tiles], dtype=float) for x in (a, b))
+    weights = np.random.default_rng(0).multinomial(len(tiles), np.full(len(tiles), 1 / len(tiles)), size=draws)
+    total = lambda M: np.tensordot(weights, M, axes=1)
+    gain = score_of(total(B), classes, report) - score_of(total(A), classes, report)
+    better = int((score_of(B, classes, report) > score_of(A, classes, report)).sum())
+    return float(np.quantile(gain, .025)), float(np.quantile(gain, .975)), better, len(tiles)
+
+
+class Results:
+    def __init__(self, runs):
+        self.runs = {}
+        for path in sorted(runs.glob('*/*/*/seed*/RESULT.json')):
+            r = json.loads(path.read_text(encoding='utf-8'))
+            r['folder'] = path.parent
+            self.runs[r['benchmark'], r['host'], r['arm'], r['seed']] = r
+        self.looks = {p.parent.name: json.loads(p.read_text(encoding='utf-8')) for p in sorted(runs.glob('looks/*/looks.json'))}
+
+    def scores(self, benchmark, host, arm='host', key='test_score'):
+        return {s: r['endpoint'][key] for (b, h, a, s), r in sorted(self.runs.items(), key=lambda kv: kv[0][3])
+                if (b, h, a) == (benchmark, host, arm) and r['endpoint'].get(key) is not None}
+
+    def gain(self, benchmark, host, arm='picst', base='host', key='test_score', seeds=(1, 2, 3)):
+        """Mean difference over the seeds that both have; None while there is none."""
+        a, b = self.scores(benchmark, host, base, key), self.scores(benchmark, host, arm, key)
+        both = sorted(set(a) & set(b) & set(seeds))
+        return float(np.mean([b[s] - a[s] for s in both])) if both else None
+
+    def source_only(self, benchmark):
+        for (b, h, a, s), r in self.runs.items():
+            if b == benchmark and h in HOSTS and a == 'host' and r['curve'][0]['iteration'] == 0:
+                return r['curve'][0]['test_score']
+        looks = self.looks.get(benchmark)
+        if looks:
+            t = looks['splits']['target_eval']['recorded']['tiles']
+            return float(score_of(sum(np.array(m) for m in t.values()), looks['classes'], looks['report_classes']))
+
+
+def cell(values):
+    values = list(values.values()) if isinstance(values, dict) else values
+    if not values:
+        return '·'
+    return f'{np.mean(values):.1f}' + (f' ± {np.std(values, ddof=1):.1f} ({len(values)})' if len(values) > 1 else '')
+
+
+def signed(value):
+    return '·' if value is None else f'{value:+.1f}'
+
+
+def table(head, rows):
+    return ['| ' + ' | '.join(head) + ' |', '|---|' + '---:|' * (len(head) - 1)] + \
+        ['| ' + ' | '.join(str(c) for c in r) + ' |' for r in rows] + ['']
+
+
+def main_effects(results, key='test_score', host='dtst'):
+    """2^k design per benchmark: {benchmark: {operator: mean over the other operators of (with it - without it)}}."""
+    out = {}
+    for b, operators in OPERATORS.items():
+        value = {}
+        for on in product((0, 1), repeat=len(operators)):
+            used = [o for o, x in zip(operators, on) if x]
+            arm = 'host' if not used else 'picst' if len(used) == len(operators) else '_'.join(used)
+            value[on] = results.scores(b, host, arm, key).get(1)
+        if None in value.values():
+            continue
+        out[b] = {o: float(np.mean([value[on] - value[on[:i] + (0,) + on[i + 1:]] for on in value if on[i]]))
+                  for i, o in enumerate(operators)}
+    return out
+
+
+def verdicts(results):
+    """The rules of docs/EXPERIMENTS_V3.md: {rule: (state, evidence)}. Claims (R1, R2) read the test split, decisions about
+    the method (R3, R4) only the target_dev split."""
+    R, out = RULES, {}
+
+    def rule(name, have, need, passes, evidence):
+        out[name] = (('PASS' if passes else 'FAIL') if have >= need else f'open: {have} of {need} comparisons in',
+                     evidence if have else '·')
+
+    gains = {(b, h): g for b in DIFFERENT for h in HOSTS if (g := results.gain(b, h, seeds=(1,))) is not None}
+    values = list(gains.values()) or [float('nan')]
+    isprs = [g for (b, h), g in gains.items() if not b.startswith('love')] or [float('nan')]
+    positive = sum(g > 0 for g in gains.values())
+    rule('R1 it works (test)', len(gains), R['works_cells'],
+         np.mean(values) >= R['works_mean'] and np.mean(isprs) >= R['works_isprs'] and
+         positive >= R['works_positive'] and min(values) >= R['works_min'],
+         f'mean gain {np.mean(values):+.2f} (ISPRS benchmarks {np.mean(isprs):+.2f}), positive in {positive} of {len(gains)} '
+         f'cells, smallest {min(values):+.2f}')
+
+    tta = {b: g for b in OPERATORS if (g := results.gain(b, 'dtst', 'picst', 'tta')) is not None}
+    rule('R2a more than an ensemble of views (test)', len(tta), len(OPERATORS),
+         sum(g >= R['knowledge_gain'] for g in tta.values()) >= R['knowledge_of'],
+         'PIC-ST - TTA: ' + ', '.join(f'{TITLE[b]} {g:+.2f}' for b, g in tta.items()))
+    back = {b: g for b in OPERATORS if (g := results.gain(b, 'dtst', 'picst', 'reversed')) is not None}
+    rule('R2b the right metadata beat the wrong ones (test)', len(back), 3, bool(back) and min(back.values()) >= R['knowledge_gain'],
+         'PIC-ST - reversed: ' + ', '.join(f'{TITLE[b]} {g:+.2f}' for b, g in back.items()))
+
+    effects = main_effects(results, 'dev_score')
+    for title, operator, where in (('GSD operator', 'gsd', list(OPERATORS)), ('rebuilt NIR band', 'bands', ['vh2pd_rgb']),
+                                   ('nearest-band rule', 'bands', ['vh2pd_irrg', 'pd2vh_irrg', 'love2vh']),
+                                   ('season operator', 'season', [b for b, o in OPERATORS.items() if 'season' in o])):
+        have = {b: effects[b][operator] for b in where if b in effects}
+        rule(f'R3 the {title} is needed (dev)', len(have), len(where),
+             bool(have) and np.mean(list(have.values())) >= R['operator_effect'],
+             'main effect: ' + ', '.join(f'{TITLE[b]} {e:+.2f}' for b, e in have.items()))
+
+    for arm in ('restored_only', 'aligned', 'source_reader', 'season_both', 'season_native'):
+        wanted = [n for _, n, _ in build() if n.split('/')[1:] == ['dtst', arm, 'seed1']]
+        have = {b: g for b in OPERATORS if (g := results.gain(b, 'dtst', 'picst', arm, 'dev_score')) is not None}
+        rule(f'R4 {arm} is not better than two looks (dev)', len(have), len(wanted),
+             bool(have) and np.mean(list(have.values())) >= R['use_margin'],
+             f'PIC-ST - {arm}: ' + ', '.join(f'{TITLE[b]} {g:+.2f}' for b, g in have.items()))
+    return out
+
+
+def report(results, status):
+    lines = ['# Results of the v3 suite', '',
+             'Test score (%) of the last model after 9000 updates: mIoU over all classes; for LoveDA→PD and LoveDA→VH the '
+             'mean IoU of the shared classes building, road and forest. Mean ± standard deviation (number of seeds) once a '
+             'cell has more than one seed. "·" = not finished yet.', '', '## Rules fixed before the first run', '']
+    lines += table(['Rule', 'State', 'Evidence so far'], [(k, s, e) for k, (s, e) in verdicts(results).items()])
+    head = ['Method'] + [TITLE[b] for b in BENCHMARKS]
+
+    lines += ['## 1. Main table', '']
+    rows = [['Source model'] + [signed(v).lstrip('+') for v in (results.source_only(b) for b in BENCHMARKS)]]
+    rows += [[TITLE[h]] + [cell(results.scores(b, h)) for b in BENCHMARKS] for h in ('snd', 'prosfda', 'stcgn')]
+    for h in HOSTS:
+        rows += [[TITLE[h]] + [cell(results.scores(b, h)) for b in BENCHMARKS],
+                 [f'{TITLE[h]} + PIC-ST'] + [cell(results.scores(b, h, 'picst')) if b in DIFFERENT else '= host' for b in BENCHMARKS],
+                 ['gain'] + [signed(results.gain(b, h)) if b in DIFFERENT else '0' for b in BENCHMARKS]]
+    lines += table(head, rows)
+    lines += ['mIoU without clutter (ISPRS benchmarks):', '']
+    rows = []
+    isprs = [b for b in BENCHMARKS if not b.startswith('love')]
+    for h in HOSTS:
+        rows += [[TITLE[h]] + [cell(results.scores(b, h, key='test_miou5')) for b in isprs],
+                 [f'{TITLE[h]} + PIC-ST'] + [cell(results.scores(b, h, 'picst', 'test_miou5')) for b in isprs]]
+    lines += table(['Method'] + [TITLE[b] for b in isprs], rows)
+
+    lines += ['## 2. Is each gain larger than the variation between test tiles? (seed 1)', '',
+              'Paired 95% interval of the gain when the test tiles are resampled, and the tiles that improve.', '']
+    rows = []
+    for b, h in product(DIFFERENT, HOSTS):
+        pair = [results.runs.get((b, h, a, 1)) for a in ('host', 'picst')]
+        if all(pair):
+            tiles = [json.loads((r['folder'] / 'final' / 'looks.json').read_text())['splits']['target_eval']['recorded']['tiles']
+                     for r in pair]
+            low, high, better, n = paired_interval(*tiles, pair[0]['classes'], pair[0]['report_classes'])
+            rows.append([f'{TITLE[b]}, {TITLE[h]}', signed(results.gain(b, h, seeds=(1,))), f'[{low:+.1f}, {high:+.1f}]',
+                         f'{better} of {n}'])
+    lines += table(['Benchmark, host', 'Gain', '95% interval', 'Tiles that improve'], rows) if rows else ['·', '']
+
+    lines += ['## 3. Ablations and controls (DT-ST, seed 1): gain over the host', '']
+    used = list(OPERATORS)
+    for split, key in (('Test split', 'test_score'), ('Dev split (what R3 and R4 read)', 'dev_score')):
+        seed1 = lambda b, a: results.scores(b, 'dtst', a, key).get(1)
+        rows = [['host (score)'] + [cell([] if seed1(b, 'host') is None else [seed1(b, 'host')]) for b in used]]
+        rows += [[a] + [signed(None if None in (seed1(b, a), seed1(b, 'host')) else seed1(b, a) - seed1(b, 'host')) for b in used]
+                 for a in ARM_ROWS[1:]]
+        lines += [split + ':', ''] + table(['Arm'] + [TITLE[b] for b in used], rows)
+        effects = main_effects(results, key)
+        lines += ['Main effect of each operator (2^k design: mean gain from adding it, over all settings of the others):', '']
+        lines += table(['Operator'] + [TITLE[b] for b in used],
+                       [[o] + [signed(effects.get(b, {}).get(o)) if o in OPERATORS[b] else 'same' for b in used]
+                        for o in ('gsd', 'bands', 'season')])
+
+    lines += ['## 4. Quality of the first teacher labels (frozen source model, test split): gain over the recorded look', '']
+    names = [b for b in DIFFERENT if b in results.looks]
+    if names:
+        def label_score(b, arm):
+            looks = results.looks[b]
+            r = looks['splits']['target_eval'].get(arm)
+            return None if r is None else float(score_of(sum(np.array(m) for m in r['tiles'].values()), looks['classes'],
+                                                         looks['report_classes']))
+        rows = [['recorded (score)'] + [f"{label_score(b, 'recorded'):.1f}" for b in names]]
+        for a in ARM_ROWS[1:]:
+            if a not in ('aligned', 'source_reader', 'picst_v2'):  # not a different first label, or not a look
+                rows.append([a] + [signed(None if label_score(b, a) is None else label_score(b, a) - label_score(b, 'recorded'))
+                                   for b in names])
+        rows.append(['season shift d'] + [f"{results.looks[b]['season_shift']:.2f}" for b in names])
+        lines += table(['Arm'] + [TITLE[b] for b in names], rows)
+        lines += ['PIC-ST labels if the GSD factor or the season shift d were wrong by the given factor (picst = right):', '']
+        lines += table(['Arm'] + [TITLE[b] for b in names],
+                       [[a] + [signed(None if label_score(b, a) is None else label_score(b, a) - label_score(b, 'recorded'))
+                               for b in names] for a in ('gsd x0.5', 'gsd x0.71', 'picst', 'gsd x1.41', 'gsd x2', 'd x0.5', 'd x2')])
+    else:
+        lines += ['·', '']
+
+    lines += ['## 5. Would fused looks at test time be enough? (DT-ST, seed 1, test split)', '']
+    rows = []
+    for b in DIFFERENT:
+        for a in ('host', 'picst'):
+            r = results.runs.get((b, 'dtst', a, 1))
+            if r:
+                looks = json.loads((r['folder'] / 'final' / 'looks.json').read_text())
+                s = {k: float(score_of(sum(np.array(m) for m in v['tiles'].values()), looks['classes'], looks['report_classes']))
+                     for k, v in looks['splits']['target_eval'].items()}
+                rows.append([f"{TITLE[b]}, {'DT-ST' if a == 'host' else 'DT-ST + PIC-ST'}", f"{s['recorded']:.1f}",
+                             *(f'{s[k]:.1f}' if k in s else '·' for k in ('picst', 'tta'))])
+    lines += table(['Model', 'one pass (reported)', 'recorded + restored look', 'generic TTA'], rows) if rows else ['·', '']
+
+    lines += ['## 6. Test IoU per class (DT-ST, seed 1)', '']
+    for b in BENCHMARKS:
+        pair = [results.runs.get((b, 'dtst', a, 1)) for a in ('host', 'picst')]
+        if pair[0]:
+            iou = lambda r: ['·' if (v := r['endpoint']['test_iou'].get(c)) is None else f'{v:.1f}' for c in r['classes']]
+            lines += table([TITLE[b]] + pair[0]['classes'], [[n] + iou(r) for n, r in zip(('DT-ST', '+ PIC-ST'), pair) if r])
+
+    lines += ['## 7. Test score every 1000 updates (seed 1)', '']
+    rows = [[f'{TITLE[b]}, {TITLE[h]}, {a}'] + [f"{p['test_score']:.1f}" for p in r['curve']]
+            for (b, h, a, s), r in sorted(results.runs.items()) if s == 1]
+    if rows:
+        lines += table(['Run'] + [f'{i}k' for i in range(max(map(len, rows)) - 1)], [r + ['·'] * (max(map(len, rows)) - len(r)) for r in rows])
+    lines += ['## 8. Queue', '', ', '.join(f'{v} {k}' for k, v in sorted(status['count'].items())) + '.', '']
+    if status['failed']:
+        lines += ['Failed (resumed by the next submission): ' + ', '.join(status['failed']) + '.', '']
+    return '\n'.join(lines)
+
+
+def collect(runs, data, probes, output):
+    from scripts.queue_v3 import Queue
+    queue, results = Queue(data, runs, runs.parent / 'runs_v2', probes), Results(runs)
+    states = {name: queue.status(name) for _, name, _ in build()}
+    status = dict(count={s: list(states.values()).count(s) for s in set(states.values())},
+                  failed=[n for n, s in states.items() if s == 'failed'])
+    building = output.with_name(f'.{output.name}-{uuid.uuid4().hex}')
+    building.mkdir(parents=True)
+    try:
+        (building / 'RESULTS_V3.md').write_text(report(results, status), encoding='utf-8')
+        (building / 'results.json').write_text(json.dumps(dict(
+            rules=verdicts(results), main_effects=main_effects(results), states=states,
+            runs=[{k: v for k, v in r.items() if k != 'folder'} for r in results.runs.values()])), encoding='utf-8')
+        for name, state in states.items():  # the evidence behind the tables, and the logs of what failed or is under way
+            for path in ([] if name.split('/')[0] in ('source', 'probe', 'looks') else (runs / name).rglob('*')):
+                if path.name in ('RESULT.json', 'RUN_STATE.json', 'restoration.json', 'protocol.json', 'looks.json',
+                                 'evaluation_curve.jsonl', 'complete.json'):
+                    copy(path, building / 'runs' / path.relative_to(runs))
+                elif path.name == 'training_history.jsonl':  # every 100th update is enough for the plots
+                    target = building / 'runs' / path.relative_to(runs)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(''.join(every(path, 100)), encoding='utf-8')
+            log = runs / 'logs' / f"{name.replace('/', '__')}.log"
+            if state not in ('finished', 'not_applicable') and log.exists():
+                text = log.read_text(encoding='utf-8', errors='replace').splitlines()[-200:]
+                (building / 'logs').mkdir(exist_ok=True)
+                (building / 'logs' / log.name).write_text('\n'.join(text) + '\n', encoding='utf-8')
+        for path in runs.glob('looks/*/looks.json'):
+            copy(path, building / 'runs' / path.relative_to(runs))
+        found = [*probes.glob('*/probe.json'), *probes.glob('*/residual.json')]
+        if found:  # writes PROBES.md, the verdicts of docs/PROBES_GENERALIZATION.md
+            subprocess.run([sys.executable, str(CODE / 'scripts' / 'summarize_probes.py'), '--probes', str(probes)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for path in [*found, *probes.glob('PROBES.md')]:
+            copy(path, building / 'probes_v2' / path.relative_to(probes))
+        archive = shutil.make_archive(str(building), 'zip', building)
+        Path(archive).replace(output.with_suffix('.zip'))  # atomic: several jobs may collect at the same time
+        shutil.rmtree(output, ignore_errors=True)
+        shutil.copytree(building, output, dirs_exist_ok=True)
+    finally:
+        shutil.rmtree(building, ignore_errors=True)
+    return output
+
+
+def every(path, step):
+    """The lines of a JSONL log whose update is a multiple of `step`; a line still being written is skipped."""
+    with path.open(encoding='utf-8') as stream:
+        for line in stream:
+            try:
+                if json.loads(line)['iteration'] % step == 0:
+                    yield line
+            except ValueError:
+                pass
+
+
+def copy(path, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(path, target)
+
+
+if __name__ == '__main__':
+    root = CODE.parent
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--data', type=Path, default=root / 'data' / 'rs_bench_v2')
+    ap.add_argument('--runs', type=Path, default=root / 'runs_v3')
+    ap.add_argument('--probes', type=Path, default=root / 'probes_v2')
+    ap.add_argument('--output', type=Path, default=root / 'results_v3')
+    a = ap.parse_args()
+    print((collect(a.runs.resolve(), a.data.resolve(), a.probes.resolve(), a.output.resolve()) / 'RESULTS_V3.md').read_text(encoding='utf-8'))

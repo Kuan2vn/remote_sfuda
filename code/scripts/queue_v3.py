@@ -1,0 +1,352 @@
+"""The queue behind run_all.sh: every experiment of docs/EXPERIMENTS_V3.md, most decisive first.
+
+  python code/scripts/queue_v3.py            work through the queue on this GPU until nothing is left to do
+  python code/scripts/queue_v3.py --list     show every job and its state
+  V3_ONLY='vh2pd_rgb/dtst' bash run_all.sh   only the jobs whose "<block> <name>" matches this regular expression
+
+Several SLURM jobs may work on the same folder: each takes the next free job. A job that was cut off (time limit, node
+failure) is taken over after 30 minutes without a sign of life and resumes from its last checkpoint. A job that fails is
+reported, left for the next submission, and the queue goes on. results_v3.zip is refreshed after every job.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE))
+
+HOSTS = ('dtst', 's3t', 'stable_st')
+DIFFERENT = ('vh2pd_rgb', 'vh2pd_irrg', 'pd2vh_irrg', 'love2pd', 'love2vh', 'pdrgb2vh')  # source and target differ
+SOURCE_TASK = {'vh2pd_rgb': 'vh2pd', 'vh2pd_irrg': 'vh2pd', 'love2pd': 'loveda_r2u', 'love2vh': 'loveda_r2u'}
+FACTORIAL = ('gsd', 'bands', 'season', 'gsd_bands', 'gsd_season', 'bands_season')
+USE = ('restored_only', 'aligned', 'source_reader', 'season_both', 'season_native')
+ABLATION = {  # DT-ST host; host, picst and (for the first three) tta run in the earlier blocks
+    'vh2pd_rgb': ('reversed', 'picst_v2', *FACTORIAL, *USE, 'visible_kept'),
+    'vh2pd_irrg': ('reversed', 'picst_v2', *FACTORIAL, *USE),
+    'pd2vh_irrg': ('reversed', *FACTORIAL, *(a for a in USE if a != 'aligned')),
+    'love2pd': ('tta', 'gsd', 'season', 'restored_only', 'aligned'),
+    'love2vh': ('tta', 'gsd', 'bands', 'restored_only', 'aligned')}
+STALE, BEAT, WAIT, MAX_WAIT = 1800, 60, 300, 7200  # seconds
+
+
+def build():
+    """[(block, name, needs)]; needs = the source task whose model the job reads (None for a source job)."""
+    jobs = []
+
+    def run(block, benchmark, host, arm='host', seed=1):
+        jobs.append((block, f'{benchmark}/{host}/{arm}/seed{seed}', SOURCE_TASK.get(benchmark, benchmark)))
+
+    def looks(block, benchmark):
+        jobs.append((block, f'looks/{benchmark}', SOURCE_TASK.get(benchmark, benchmark)))
+
+    def source(block, benchmark):
+        jobs.append((block, f'source/{benchmark}', None))
+
+    def probe(block, name, benchmark):
+        jobs.append((block, f'probe/{name}', SOURCE_TASK.get(benchmark, benchmark)))
+
+    for b in ('vh2pd_rgb', 'vh2pd_irrg'):           # 1. does it work, and is it more than an ensemble of views?
+        looks('1-decide', b)
+    for b in ('vh2pd_rgb', 'vh2pd_irrg'):
+        for arm in ('host', 'picst', 'tta'):
+            run('1-decide', b, 'dtst', arm)
+    source('2-cross', 'loveda_r2u')                  # 2. another source dataset, larger acquisition gaps
+    for b in ('love2pd', 'love2vh'):
+        looks('2-cross', b)
+        for arm in ('host', 'picst'):
+            run('2-cross', b, 'dtst', arm)
+    for name, b in (('ea_vh2pd_irrg', 'vh2pd_irrg'), ('ea_vh2pd_rgb', 'vh2pd_rgb'), ('ea_loveda_r2u', 'loveda_r2u'),
+                    ('eb_vh2pd_irrg_native', 'vh2pd_irrg'), ('eb_vh2pd_irrg_gsd', 'vh2pd_irrg'),
+                    ('eb_vh2pd_rgb_native', 'vh2pd_rgb'), ('eb_vh2pd_rgb_gsd', 'vh2pd_rgb'), ('ed_loveda_r2u', 'loveda_r2u')):
+        probe('3-probes', name, b)                   # 3. docs/PROBES_GENERALIZATION.md; skipped where already done
+    source('4-reverse', 'pd2vh_irrg')                # 4. the opposite direction
+    looks('4-reverse', 'pd2vh_irrg')
+    for arm in ('host', 'picst', 'tta'):
+        run('4-reverse', 'pd2vh_irrg', 'dtst', arm)
+    for name in ('ea_pd2vh_irrg', 'eb_pd2vh_irrg_native', 'eb_pd2vh_irrg_gsd'):
+        probe('4-reverse', name, 'pd2vh_irrg')
+    for b in DIFFERENT[:5]:                          # 5. main table: the other two hosts
+        for host in HOSTS[1:]:
+            for arm in ('host', 'picst'):
+                run('5-hosts', b, host, arm)
+    for arm in ('tta', *ABLATION['vh2pd_rgb']):      # 6. where does the gain come from? arm by arm over the benchmarks
+        for b, arms in ABLATION.items():
+            if arm in arms:
+                run('6-ablation', b, 'dtst', arm)
+    source('7-rgb-reverse', 'pdrgb2vh')              # 7. main table: the sixth benchmark
+    looks('7-rgb-reverse', 'pdrgb2vh')
+    for host in HOSTS:
+        for arm in ('host', 'picst'):
+            run('7-rgb-reverse', 'pdrgb2vh', host, arm)
+    for host in HOSTS:                               # 8. main table: same acquisition, PIC-ST is its host
+        run('8-same', 'loveda_r2u', host)
+    for host in ('prosfda', 'stcgn'):                # 9. main table: other SFDA methods
+        for b in (*DIFFERENT, 'loveda_r2u'):
+            run('9-baselines', b, host)
+    for host in HOSTS:                               # 10. seeds 2 and 3 of every main-table pair
+        for seed in (2, 3):
+            for b in DIFFERENT:
+                for arm in ('host', 'picst'):
+                    run('10-seeds', b, host, arm, seed)
+    for b in (*DIFFERENT, 'loveda_r2u'):             # 11. main table: SND (29000 updates per run)
+        run('11-snd', b, 'snd')
+    return jobs
+
+
+PROBES = {  # name -> script and arguments, exactly as in the queue of 2026-12-22 (docs/PROBES_GENERALIZATION.md)
+    'ea_vh2pd_irrg': ('vh2pd_irrg', 'probe_acquisition.py', '--sign', '-1', '--gate-json', 'GATE'),
+    'ea_vh2pd_rgb': ('vh2pd_rgb', 'probe_acquisition.py', '--sign', '-1', '--gate-json', 'GATE'),
+    'ea_loveda_r2u': ('loveda_r2u', 'probe_acquisition.py', '--sign', '0'),
+    'eb_vh2pd_irrg_native': ('vh2pd_irrg', 'probe_acquisition.py', '--sign', '-1', '--unit', 'tiles', '--scale', '1'),
+    'eb_vh2pd_irrg_gsd': ('vh2pd_irrg', 'probe_acquisition.py', '--sign', '-1', '--unit', 'tiles', '--scale', '0.5555556'),
+    'eb_vh2pd_rgb_native': ('vh2pd_rgb', 'probe_acquisition.py', '--sign', '-1', '--unit', 'tiles', '--scale', '1'),
+    'eb_vh2pd_rgb_gsd': ('vh2pd_rgb', 'probe_acquisition.py', '--sign', '-1', '--unit', 'tiles', '--scale', '0.5555556'),
+    'ed_loveda_r2u': ('loveda_r2u', 'probe_residual.py'),
+    'ea_pd2vh_irrg': ('pd2vh_irrg', 'probe_acquisition.py', '--sign', '1'),
+    'eb_pd2vh_irrg_native': ('pd2vh_irrg', 'probe_acquisition.py', '--sign', '1', '--unit', 'tiles', '--scale', '1'),
+    'eb_pd2vh_irrg_gsd': ('pd2vh_irrg', 'probe_acquisition.py', '--sign', '1', '--unit', 'tiles', '--scale', '1.8')}
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+class Queue:
+    def __init__(self, data, runs, sources, probes):
+        self.data, self.runs, self.sources, self.probes = data, runs, sources, probes
+        self.claims = runs / '.claims'
+
+    def source(self, task):
+        """(path of the source model, finished?)"""
+        if task == 'vh2pd':
+            path = self.data.parent / 'source_40000.pth'
+            path = path if path.exists() else self.data / 'source_40000.pth'
+            return path, path.exists()
+        path = self.sources / task / 'source' / 'last.pth'
+        return path, path.exists() and bool(read_json(path.with_name('source_training_report.json')).get('completed'))
+
+    def status(self, name):
+        kind, _, rest = name.partition('/')
+        if kind == 'source':
+            return 'finished' if self.source(rest)[1] else 'open'
+        if kind == 'looks':
+            return 'finished' if (self.runs / name / 'looks.json').exists() else 'open'
+        if kind == 'probe':
+            return 'finished' if any((self.probes / rest / f).exists() for f in ('probe.json', 'residual.json')) else 'open'
+        return read_json(self.runs / name / 'RUN_STATE.json').get('status', 'open')
+
+    def done(self, name):
+        return self.status(name) in ('finished', 'not_applicable')
+
+    def command(self, name):
+        kind, _, rest = name.partition('/')
+        scripts, py = CODE / 'scripts', [sys.executable, '-u']
+        if kind == 'source':
+            return py + [str(scripts / 'run_v2.py'), '--job', 'source', '--benchmark', rest, '--data', str(self.data),
+                         '--runs', str(self.sources)]
+        if kind == 'looks':
+            task = SOURCE_TASK.get(rest, rest)
+            return py + [str(scripts / 'evaluate_looks.py'), '--data-root', str(self.data / 'benchmarks' / rest),
+                         '--checkpoint', str(self.source(task)[0]), '--output', str(self.runs / name), '--arms', 'all']
+        if kind == 'probe':
+            benchmark, script, *extra = PROBES[rest]
+            extra = [str(self.sources / benchmark / 'gate' / 'gate.json') if e == 'GATE' else e for e in extra]
+            return py + [str(scripts / script), '--data-root', str(self.data / 'benchmarks' / benchmark), '--source',
+                         str(self.source(SOURCE_TASK.get(benchmark, benchmark))[0]), '--output', str(self.probes / rest), *extra]
+        benchmark, host, arm, seed = name.split('/')
+        return py + [str(scripts / 'run_v3.py'), '--benchmark', benchmark, '--host', host, '--arm', arm, '--seed',
+                     seed.removeprefix('seed'), '--data', str(self.data), '--runs', str(self.runs), '--sources', str(self.sources)]
+
+    def elsewhere(self, name):
+        """Is a job of the queue of 2026-12-22, which knows no claims, working on this one?"""
+        kind, _, rest = name.partition('/')
+        if kind == 'source':  # it saves its checkpoint every 500 steps
+            path = self.source(rest)[0]
+            return path.exists() and self.clock() - path.stat().st_mtime < STALE
+        if kind == 'probe':   # it holds probes_v2/.lock while it runs
+            return not lock_free(self.probes / '.lock')
+        return False
+
+    def clock(self):
+        """Now, by the clock of the file system that also stamps the claims."""
+        self.claims.mkdir(parents=True, exist_ok=True)
+        tick = self.claims / f'.clock-{uuid.uuid4().hex}'
+        tick.touch()
+        try:
+            return tick.stat().st_mtime
+        finally:
+            tick.unlink()
+
+
+def lock_free(path):
+    try:
+        import fcntl
+    except ImportError:
+        return True
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('w') as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+
+class Claim:
+    """One worker per job: a folder that only one worker can create, with a file touched every minute while it works."""
+
+    def __init__(self, queue, name):
+        self.queue, self.path, self.stop = queue, queue.claims / name.replace('/', '__'), threading.Event()
+
+    def age(self):
+        beat = self.path / 'beat'
+        try:
+            return self.queue.clock() - (beat if beat.exists() else self.path).stat().st_mtime
+        except FileNotFoundError:
+            return 0
+
+    def take(self):
+        self.queue.claims.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            if self.age() < STALE:
+                return False
+            old = self.path.with_name(f'.stale-{uuid.uuid4().hex}')
+            try:
+                self.path.rename(old)  # only one of several workers succeeds
+            except OSError:
+                return False
+            shutil.rmtree(old, ignore_errors=True)
+        try:
+            self.path.mkdir()
+        except FileExistsError:
+            return False
+        (self.path / 'beat').touch()
+        (self.path / 'owner.json').write_text(json.dumps(dict(slurm_job=os.environ.get('SLURM_JOB_ID'), pid=os.getpid())))
+        threading.Thread(target=self._beat, daemon=True).start()
+        return True
+
+    def _beat(self):
+        while not self.stop.wait(BEAT):
+            try:
+                (self.path / 'beat').touch()
+            except OSError:
+                pass
+
+    def release(self):
+        self.stop.set()
+        shutil.rmtree(self.path, ignore_errors=True)
+
+
+def say(text):
+    print(f"== {datetime.datetime.now():%F %T} {text}", flush=True)
+
+
+def execute(command, log):
+    """Run one job; whatever ends this worker also ends the job's processes, so that none stays on the GPU."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, PYTHONPATH=str(CODE))
+    with log.open('a', encoding='utf-8') as stream:
+        child = subprocess.Popen(command, cwd=CODE, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                                 start_new_session=os.name == 'posix')
+        try:
+            return child.wait()
+        finally:
+            if child.poll() is None:
+                if os.name == 'posix':
+                    os.killpg(child.pid, signal.SIGTERM)
+                else:
+                    child.kill()
+                child.wait()
+
+
+def work(queue, jobs, refresh):
+    failed, waited = set(), 0
+    while True:
+        ran = busy = False
+        for block, name, needs in jobs:
+            if name in failed or queue.done(name) or (needs and not queue.source(needs)[1]):
+                continue
+            claim = Claim(queue, name)
+            if queue.elsewhere(name) or not claim.take():
+                busy = True
+                continue
+            try:
+                if not queue.done(name):
+                    kind = name.partition('/')[0]
+                    log = (queue.probes / f"{name.partition('/')[2]}.log" if kind == 'probe' else
+                           queue.runs / 'logs' / f"{name.replace('/', '__')}.log")
+                    say(f'start {block} {name}')
+                    code = execute(queue.command(name), log)
+                    if queue.done(name):
+                        say(f'done  {block} {name} {queue.status(name)}')
+                    else:
+                        failed.add(name)
+                        tail = log.read_text(encoding='utf-8', errors='replace').splitlines()[-5:]
+                        say(f'FAILED {block} {name} (exit {code}); see {log}\n   ' + '\n   '.join(tail))
+            finally:
+                claim.release()
+            refresh()
+            ran = True
+            break  # start again from the top: a finished source model opens jobs of a higher priority
+        if ran:
+            waited = 0
+        elif busy and waited < MAX_WAIT:
+            time.sleep(WAIT)
+            waited += WAIT
+        else:
+            return failed
+
+
+def main():
+    root = CODE.parent
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--data', type=Path, default=root / 'data' / 'rs_bench_v2')
+    ap.add_argument('--runs', type=Path, default=root / 'runs_v3')
+    ap.add_argument('--sources', type=Path, default=root / 'runs_v2')
+    ap.add_argument('--probes', type=Path, default=root / 'probes_v2')
+    ap.add_argument('--only', default=os.environ.get('V3_ONLY', ''))
+    ap.add_argument('--list', action='store_true')
+    a = ap.parse_args()
+    queue = Queue(*(p.resolve() for p in (a.data, a.runs, a.sources, a.probes)))
+    jobs = [j for j in build() if re.search(a.only, f'{j[0]} {j[1]}')]
+    if a.list:
+        for block, name, _ in jobs:
+            running = queue.status(name) != 'finished' and (queue.claims / name.replace('/', '__')).exists()
+            print(f"{'running' if running else queue.status(name):15s} {block:14s} {name}")
+        return
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    from scripts.collect_v3 import collect
+    from scripts.prepare_cross import build as prepare
+    prepare(queue.data)
+
+    def refresh():
+        try:
+            collect(queue.runs, queue.data, queue.probes, queue.runs.parent / 'results_v3')
+        except Exception as error:  # a table must never stop the experiments
+            say(f'results_v3.zip not refreshed: {type(error).__name__}: {error}')
+
+    say(f'{sum(queue.done(n) for _, n, _ in jobs)} of {len(jobs)} jobs are finished')
+    failed = work(queue, jobs, refresh)
+    refresh()
+    left = [n for _, n, _ in jobs if not queue.done(n)]
+    say(f'nothing more to do here; {len(left)} jobs left ({len(failed)} failed in this session): {" ".join(left[:20])}')
+    say(f'send {queue.runs.parent / "results_v3.zip"}')
+
+
+if __name__ == '__main__':
+    main()

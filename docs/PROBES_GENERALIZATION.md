@@ -1,5 +1,9 @@
 # Probes for generalising PIC-ST (inference only)
 
+> Update 2026-12-22: these probes are now block 3 (and the PD→VH ones part of block 4) of the v3 queue; see
+> [EXPERIMENTS_V3.md](EXPERIMENTS_V3.md) for how to run it. Finished probes are skipped. Their results come back in
+> `results_v3.zip` instead of `probes_v2.zip`. The commands, decision rules and estimator below are unchanged.
+
 Fixed on 2026-12-21, before any probe was run. Every decision below follows mechanically from `PROBES.md`, which
 `code/scripts/summarize_probes.py` writes. The probes train nothing; labels are used only for scoring. The one model
 they still need, the v2 source model of `pd2vh_irrg`, is trained by its registered recipe.

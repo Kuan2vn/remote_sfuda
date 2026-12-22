@@ -1,0 +1,9 @@
+{
+  "note": "What is known about each dataset's acquisition. Potsdam's file 3_Ortho_IRRG stores (NIR, G, B): its planes 2 and 3 are identical to G and B of 2_Ortho_RGB. LoveDA: Google Earth, 0.3 m, July 2016, same sensor for rural and urban (arXiv 2110.08733, sections 3.1 and 4.2). Vaihingen: July/August 2008. Potsdam: no primary source gives the date; secondary sources and the images themselves (tree NDVI below low vegetation) show leaf-off trees.",
+  "wavelength_nm": {"B": 460, "G": 560, "R": 660, "NIR": 830},
+  "domains": {
+    "vh":     {"gsd_cm": 9,  "leaves": "on",  "bands": {"IRRG": ["NIR", "R", "G"]}},
+    "pd":     {"gsd_cm": 5,  "leaves": "off", "bands": {"IRRG": ["NIR", "G", "B"], "RGB": ["R", "G", "B"]}},
+    "loveda": {"gsd_cm": 30, "leaves": "on",  "bands": {"RGB": ["R", "G", "B"]}}
+  }
+}

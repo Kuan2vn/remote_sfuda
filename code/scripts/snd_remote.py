@@ -351,11 +351,21 @@ class SNDRemoteRuntime:
         self.teacher_inferences += len(names)
         self.bank_refreshes += 1
         half = self.size // 2
+        restoration = getattr(self, 'restoration', None)
+        if restoration is not None and init_candidate:
+            count = min(len(names), 6 * restoration.s['estimator']['warm_start_batches'])
+            chosen = [names[i] for i in np.linspace(0, len(names)-1, count, dtype=int)]
+            restoration.warm_start((torch.stack([normalize(self.image(n)) for n in chosen[i:i+6]]).to(self.device)
+                                    for i in range(0, count, 6)), encoder, classifier)
         labels = np.empty((len(names), half, half), dtype=np.uint8)
         confidence = np.empty(labels.shape, dtype=np.float32) if init_candidate else None
         stability = np.zeros((len(names), NC()))
         for index, name in enumerate(names):
-            probs = classifier(encoder(normalize(self.image(name)).unsqueeze(0).to(self.device))[1], (self.size, self.size)).softmax(1)
+            inputs = normalize(self.image(name)).unsqueeze(0).to(self.device)
+            logits = classifier(encoder(inputs)[1], (self.size, self.size))
+            if restoration is not None:
+                logits = restoration.fuse(logits, inputs, encoder, classifier)
+            probs = logits.softmax(1)
             prob, pred = probs.max(1)
             labels[index] = F.interpolate(pred[:, None].float(), size=(half, half), mode='nearest')[0, 0].cpu().numpy().astype(np.uint8)
             if init_candidate:
@@ -507,6 +517,8 @@ class SNDRemoteRuntime:
             record.update(self.semantic_recovery.last_record)
         if getattr(self, 'baseline', None) is not None:
             record.update(self.baseline.last_record)
+        if getattr(self, 'restoration', None) is not None:
+            record.update(self.restoration.last_record)
         with (self.output/'training_history.jsonl').open('a', encoding='utf-8') as handle:
             handle.write(json.dumps(record)+'\n')
 
@@ -562,6 +574,8 @@ class SNDRemoteRuntime:
             state['semantic_recovery'] = self.semantic_recovery.state_dict()
         if getattr(self, 'baseline', None) is not None:
             state['baseline'] = self.baseline.state_dict()
+        if getattr(self, 'restoration', None) is not None:
+            state['restoration'] = self.restoration.state_dict()
         path = self.output/'resume.pth'
         temporary = path.with_suffix('.pth.tmp')
         torch.save(state, temporary)
@@ -586,11 +600,17 @@ class SNDRemoteRuntime:
             if dev:
                 test_set = EvaluationImages(self.root, self.eval_split, NC(), 0, self.eval_limit)
                 test_metrics, test_count = evaluate_at_size(forward, test_set, NC(), self.device, self.workers, False), len(test_set)
+            # Quality of the teacher's fused labels (diagnostic only; the reported model reads the recorded image once).
+            fused_metrics = {}
+            if getattr(self, 'restoration', None) is not None and dev and iteration and iteration % 3000 == 0:
+                fused = lambda images, size: self.restoration.fuse(classifier(encoder(images)[1], size), images, encoder, classifier)
+                fused_metrics = {'metrics_all_looks': evaluate_at_size(fused, dataset, NC(), self.device, self.workers, False),
+                                 'metrics_test_all_looks': evaluate_at_size(fused, test_set, NC(), self.device, self.workers, False)}
         finally:
             encoder.train(modes[0]); classifier.train(modes[1])
             restore_rng(random_state)
         point = {'iteration': iteration, 'total_iteration': iteration + getattr(self, 'stage_offset', 0),
-                 'stage': self.output.name, 'metrics': metrics,
+                 'stage': self.output.name, 'metrics': metrics, **fused_metrics,
                  **({'selection_split': 'target_dev', 'metrics_test': test_metrics, 'test_image_count': test_count}
                     if dev else {}),
                  'diagnostic_only': self.architecture != 'segformer_mit_b2_nvidia_mlp768',

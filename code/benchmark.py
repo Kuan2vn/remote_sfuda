@@ -25,6 +25,7 @@ def describe(root) -> dict:
                 has_dev=v2 and (root / 'manifests' / 'target_dev.csv').is_file(),
                 chip_root=str((root / meta['chip_root']).resolve()) if v2 and meta.get('chip_root') else None,
                 target_bands=meta.get('gsd_study_variant'),
+                target_label_map=meta.get('target_label_map') if v2 else None,
                 legacy_source_manifests=tuple(meta.get('legacy_source_manifest_sha256', ())))
 
 

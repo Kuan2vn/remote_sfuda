@@ -46,7 +46,10 @@ class EvaluationImages(Dataset):
                 image = image.resize((self.input_size, self.input_size), Image.Resampling.BICUBIC)
             tensor = ManifestDataset._tensor(image)
         with Image.open(label_path) as loaded:
-            label = torch.from_numpy(np.array(loaded, dtype=np.int64, copy=True))
+            label = np.array(loaded, dtype=np.int64, copy=True)
+        if self.base.label_map is not None:
+            label = self.base.label_map[label].astype(np.int64)
+        label = torch.from_numpy(label)
         if label.ndim != 2 or torch.any((label >= self.base.classes) & (label != 255)):
             raise ValueError("Invalid evaluation mask")
         return tensor, label

@@ -3,7 +3,24 @@
 All methods share the protocol in the README. The rows below list exactly what each method adds to the shared
 trainer, and every point where a re-implementation had to choose or differs from the paper or code.
 
-## Ours: PIC-ST (phenology-interventional self-training), revised
+## Ours: PIC-ST (v3 suite)
+
+The teacher labels every target image from two looks at the same ground, as it was recorded and as the source acquisition
+would have recorded it, and averages the two class probabilities. The student sees the recorded image only; testing is one
+forward pass on the recorded image. Definition, arms and rules: [EXPERIMENTS_V3.md](EXPERIMENTS_V3.md). Code:
+`code/scripts/restoration.py`; metadata: `code/configs/acquisition.json`.
+
+- **Where it acts:** everywhere the host turns teacher predictions into labels, i.e. the pseudo-labels, the class
+  confidences, the negative targets and the copy-paste label bank. The host is otherwise untouched: with two identical looks
+  the training is bit-identical to the host.
+- **Restored look:** bands reassembled on pixel values, then bicubic resampling with antialiasing (chip by chip, without the
+  neighbouring chips), then prediction mapped back to the recorded grid. Enlarged looks run one image at a time.
+- **Season shift d:** the margin drop of `dtst_phenology.py` (leaf-off edit, texture 0.5) on the recorded image, by the model
+  that reads the restored look; started on 120 images spread over the training set, then every 50 updates, median over the
+  last 20 batches; never below 0.
+- **Cost:** one extra teacher forward pass per update, on 0.03-0.3 times the pixels for a finer target and 3.2 times for PD → VH.
+
+## Earlier PIC-ST (v2 suite; arm `picst_v2` of the v3 suite): phenology-interventional self-training
 
 PIC-ST = DT-ST + G + C0 + C1. Code: `code/scripts/dtst_phenology.py`; arms: `code/kaggle_settings/pheno_*.json`.
 

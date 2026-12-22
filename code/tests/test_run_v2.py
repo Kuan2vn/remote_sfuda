@@ -76,7 +76,7 @@ class PicstSettings(unittest.TestCase):
 class Queue(unittest.TestCase):
     def test_default_queue_jobs_exist(self):
         import re
-        text = (Path(__file__).resolve().parents[2] / 'run_all.sh').read_text()
+        text = (Path(__file__).resolve().parents[2] / 'run_suite_v2.sh').read_text()
         names = ' '.join(re.findall(r'^(?:main|variants)="([^"]+)"', text, re.M)).split()
         self.assertEqual(len(names), 22)
         self.assertEqual(len(set(names)), len(names))

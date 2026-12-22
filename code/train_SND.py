@@ -166,6 +166,8 @@ def train(cfg, local_rank, distributed, runtime=None):
         for module in classifier.modules():
             if isinstance(module, torch.nn.BatchNorm2d):
                 module.eval()
+    if getattr(runtime, 'restoration', None) is not None:
+        runtime.restoration.attach(feature_extractor)  # input-alignment control only; copied to the teacher below
     classifier_his = copy.deepcopy(classifier).to(device)
     feature_extractor_his = copy.deepcopy(feature_extractor).to(device)
     classifier_his.eval()
@@ -179,6 +181,8 @@ def train(cfg, local_rank, distributed, runtime=None):
             runtime.aux.load_state_dict(resume_state['aux'])
         if getattr(runtime, 'baseline', None) is not None:
             runtime.baseline.load_state_dict(resume_state['baseline'], feature_extractor, classifier)
+        if getattr(runtime, 'restoration', None) is not None:
+            runtime.restoration.load_state_dict(resume_state['restoration'])
     if frozen_readout:
         freeze_b2_source_readout(classifier_his, runtime.source_readout)
     if runtime:
@@ -342,6 +346,11 @@ def train(cfg, local_rank, distributed, runtime=None):
                 aux_full_teacher_features = (train_feas if getattr(getattr(runtime, 'aux', None),
                                                                    'view_consistency', False) else None)
                 tgt_pred_his_full = classifier_his(train_feas, tgt_img_full.shape[-2:])
+                restoration = getattr(runtime, 'restoration', None) if runtime else None
+                if restoration is not None:  # PIC-ST: labels from the recorded and the restored look
+                    restoration.update(tgt_img_full, feature_extractor_his, classifier_his, iteration)
+                    tgt_pred_his_full = restoration.fuse(tgt_pred_his_full, tgt_img_full, feature_extractor_his,
+                                                         classifier_his, track=(iteration+1) % 20 == 0)
                 if pheno is not None:
                     tgt_pred_his_full = pheno.adjust(tgt_pred_his_full, tgt_img_full, feature_extractor_his,
                                                      classifier_his, iteration)

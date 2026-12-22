@@ -66,7 +66,13 @@ class ManifestDataset(Dataset):
         self.policy = policy
         # rs_bench_v2 roots keep their chips in a shared store; paths may not escape that store.
         from benchmark import describe
-        self.base = Path(describe(self.root)['chip_root'] or self.root)
+        spec = describe(self.root)
+        self.base = Path(spec['chip_root'] or self.root)
+        # Cross-dataset benchmarks store the target's own label IDs; the map to the source classes acts on target splits.
+        self.label_map = None
+        if spec['target_label_map'] and split.startswith('target_'):
+            self.label_map = np.full(256, 255, dtype=np.uint8)
+            self.label_map[:len(spec['target_label_map'])] = spec['target_label_map']
         manifest = self.root / "manifests" / f"{split}.csv"
         with manifest.open(newline="", encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
@@ -105,6 +111,8 @@ class ManifestDataset(Dataset):
         if label_path is not None:
             with Image.open(label_path) as loaded:
                 label = loaded.convert("L")
+            if self.label_map is not None:
+                label = Image.fromarray(self.label_map[np.asarray(label)])
             if label.size != image.size:
                 raise ValueError(f"Image/label size mismatch: {image_path}")
         if self.role != "eval":

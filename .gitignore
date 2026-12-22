@@ -15,3 +15,7 @@ runs_v2/
 .setup_v2_done
 probes_v2/
 probes_v2.zip
+runs_v3/
+results_v3/
+.results_v3-*
+results_v3.zip

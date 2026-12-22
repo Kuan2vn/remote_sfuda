@@ -1,0 +1,367 @@
+"""The v3 suite: looks from metadata, fusion, benchmarks with mapped labels, queue, tables."""
+import copy
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+
+from scripts import collect_v3, queue_v3
+from scripts.prepare_cross import CROSS, ISPRS_TO_LOVEDA, REPORT, build as prepare
+from scripts.restoration import (ARMS, LookTeacher, assemble, combine, is_recorded, plan, read, resolve, validate)
+
+CODE = Path(__file__).resolve().parents[1]
+CONFIG = json.loads((CODE / 'configs' / 'benchmarks.json').read_text(encoding='utf-8'))
+
+
+def meta(name):
+    if name in CROSS:
+        return dict(dataset='cross', source='loveda', source_bands='RGB', target=CROSS[name]['target'],
+                    target_bands=CROSS[name]['target_bands'], classes=CONFIG['loveda']['classes'])
+    spec = CONFIG['benchmarks'][name]
+    return dict(spec, classes=CONFIG[spec['dataset']]['classes'])
+
+
+class Pointwise(torch.nn.Module):
+    """A model whose logits depend on the pixel only, so that every look can be checked by hand."""
+
+    def __init__(self, classes=6):
+        super().__init__()
+        self.seen, self.classes = [], classes
+        self.weight = torch.nn.Parameter(torch.randn(classes, 3, generator=torch.Generator().manual_seed(0)))
+
+    def forward(self, x):
+        self.seen.append(tuple(x.shape))
+        return None, torch.einsum('cb,nbhw->nchw', self.weight, x)
+
+
+def classify(z, size):
+    return torch.nn.functional.interpolate(z, size=size, mode='bilinear', align_corners=False)
+
+
+class Metadata(unittest.TestCase):
+    def test_what_differs(self):
+        expected = {'vh2pd_rgb': (5 / 9, ['NIR*', 'R', 'G'], 1), 'vh2pd_irrg': (5 / 9, ['NIR', 'G', 'G'], 1),
+                    'pd2vh_irrg': (9 / 5, ['NIR', 'G', 'G'], -1), 'pdrgb2vh': (9 / 5, ['R', 'G', 'G'], -1),
+                    'love2pd': (1 / 6, ['R', 'G', 'B'], 1), 'love2vh': (3 / 10, ['R', 'G', 'G'], 0),
+                    'loveda_r2u': (1, ['R', 'G', 'B'], 0)}
+        for name, (scale, planes, season) in expected.items():
+            p = plan(meta(name))
+            self.assertAlmostEqual(p['scale'], scale)
+            self.assertEqual((p['planes'], p['season']), (planes, season), name)
+
+    def test_same_acquisition_is_the_host(self):
+        self.assertTrue(all(resolve(meta('loveda_r2u'), arm) is None for arm in ARMS))
+
+    def test_method(self):
+        s = resolve(meta('vh2pd_rgb'), 'picst')
+        recorded, restored = s['looks']
+        self.assertTrue(is_recorded(recorded, s['bands']) and recorded['season'] == 0)
+        self.assertEqual((restored['planes'], restored['season'], s['reader'], s['align']), (['NIR*', 'R', 'G'], 1, 'teacher', None))
+
+    def test_controls(self):
+        back = resolve(meta('vh2pd_irrg'), 'reversed')['looks'][1]
+        self.assertAlmostEqual(back['scale'], 9 / 5)
+        self.assertEqual((back['season'], back['planes']), (-1, ['NIR', 'G', 'B']))
+        self.assertEqual(len(resolve(meta('pd2vh_irrg'), 'tta')['looks']), 4)
+        self.assertIsNone(resolve(meta('pd2vh_irrg'), 'aligned'))    # enlarged student input
+        self.assertIsNone(resolve(meta('love2vh'), 'season'))        # same season
+        self.assertIsNone(resolve(meta('love2pd'), 'gsd_season'))    # repeats picst
+
+    def test_sweep_changes_one_number_of_the_restored_look(self):
+        from scripts.evaluate_looks import sweep
+        names = {'vh2pd_rgb': ['gsd x0.5', 'gsd x0.71', 'gsd x1.41', 'gsd x2', 'd x0.5', 'd x2'],
+                 'pd2vh_irrg': ['gsd x0.5', 'gsd x0.71', 'gsd x1.41', 'd x0.5', 'd x2'],  # x2 would be 3.6 times larger
+                 'love2vh': ['gsd x0.5', 'gsd x0.71', 'gsd x1.41', 'gsd x2']}             # same season
+        for name, expected in names.items():
+            s = resolve(meta(name), 'picst')
+            arms = sweep(s)
+            self.assertEqual(list(arms), expected)
+            for arm, changed in arms.items():
+                (recorded, look), (same, right) = changed['looks'], s['looks']
+                key, factor = ('scale' if arm.startswith('gsd') else 'season'), float(arm.split('x')[1])
+                self.assertEqual(recorded, same)
+                self.assertEqual({k: v for k, v in look.items() if k != key}, {k: v for k, v in right.items() if k != key})
+                self.assertAlmostEqual(look[key], right[key] * factor)
+
+    def test_settings_survive_json(self):
+        for name in (*CONFIG['benchmarks'], *CROSS):
+            for arm in ARMS:
+                s = resolve(meta(name), arm)
+                if s is not None:
+                    self.assertEqual(validate(json.loads(json.dumps(s))), s)
+        with self.assertRaises(ValueError):
+            validate(dict(resolve(meta('vh2pd_rgb'), 'picst'), extra=1))
+
+
+class Looks(unittest.TestCase):
+    def setUp(self):
+        g = torch.Generator().manual_seed(1)
+        self.x = torch.nn.functional.interpolate(torch.randn(2, 3, 8, 8, generator=g) * .3, size=64, mode='bilinear')
+        self.model = Pointwise()
+        self.z = classify(self.model(self.x)[1], (64, 64))
+
+    def test_identical_looks_give_the_host(self):
+        s = resolve(meta('vh2pd_rgb'), 'picst')
+        s['looks'][1] = dict(s['looks'][0])
+        out = LookTeacher(s).fuse(self.z, self.x, self.model, classify)
+        self.assertTrue(torch.allclose(out.softmax(1), self.z.softmax(1), atol=1e-6))
+        small = lambda t: torch.nn.functional.interpolate(t, size=40, mode='bilinear').softmax(1)
+        self.assertTrue(torch.allclose(small(out), small(self.z), atol=1e-5))  # also after the trainer's resampling
+
+    def test_missing_nir_is_red_plus_green_excess(self):
+        rgb = torch.tensor([[50., 90., 40.], [200., 100., 50.]])[:, :, None, None]
+        out = assemble(rgb, ['R', 'G', 'B'], ['NIR*', 'R', 'G'])[:, :, 0, 0]
+        self.assertEqual(out.tolist(), [[140., 50., 90.], [200., 200., 100.]])
+
+    def test_season_shifts_the_vegetation_of_the_restored_look_only(self):
+        looks = resolve(meta('vh2pd_irrg'), 'picst')['looks']
+        zero = torch.zeros(1, 6, 1, 1)
+        p = combine([zero, zero], looks, 3, 2.)[0, :, 0, 0]
+        restored = torch.softmax(torch.tensor([0., 0, 0, 2, 0, 0]), 0)
+        self.assertTrue(torch.allclose(p, (torch.full((6,), 1 / 6) + restored) / 2))
+        lowered = combine([zero, zero], resolve(meta('pd2vh_irrg'), 'picst')['looks'], 3, 2.)[0, 3, 0, 0]
+        self.assertLess(float(lowered), 1 / 6)
+
+    def test_every_look_returns_to_the_recorded_grid(self):
+        look = dict(scale=1.0, planes=['R', 'G', 'B'], flip=True, season=0)
+        z = read(self.x, look, ['R', 'G', 'B'], self.model, classify)
+        self.assertTrue(torch.allclose(z, self.z, atol=1e-5))  # a pointwise model does not see a flip
+        self.model.seen.clear()
+        z = read(self.x, dict(look, flip=False, scale=1.8), ['R', 'G', 'B'], self.model, classify)
+        self.assertEqual((tuple(z.shape), self.model.seen), ((2, 6, 64, 64), [(1, 3, 115, 115)] * 2))  # one image at a time
+        self.assertLess(float((z - self.z).abs().mean()), .05)
+
+    def test_input_alignment_reaches_the_teacher_copy(self):
+        teacher = LookTeacher(resolve(meta('vh2pd_irrg'), 'aligned'))
+        teacher.attach(self.model)
+        clone = copy.deepcopy(self.model)
+        clone.seen.clear()
+        self.assertEqual(clone(self.x)[1].shape[-1], 36)
+        self.assertEqual(list(clone.state_dict()), list(Pointwise().state_dict()))
+
+    def test_season_shift_is_measured_on_the_recorded_image_in_every_arm(self):
+        for arm in ('picst', 'season', 'season_both', 'gsd_season', 'restored_only', 'source_reader'):
+            reader, other = Pointwise(), Pointwise()
+            settings = resolve(meta('vh2pd_irrg'), arm)
+            frozen = (reader, classify) if settings['reader'] == 'source' else None
+            LookTeacher(settings, frozen).update(self.x, other if frozen else reader, classify, 0)
+            self.assertEqual(({s[-1] for s in reader.seen}, other.seen), ({64}, []), arm)  # by the model that reads the look
+        idle = Pointwise()
+        LookTeacher(resolve(meta('vh2pd_irrg'), 'gsd_bands')).update(self.x, idle, classify, 0)
+        self.assertEqual(idle.seen, [])
+
+    def test_estimator_state_resumes(self):
+        a = LookTeacher(resolve(meta('vh2pd_rgb'), 'picst'))
+        a.drops.extend([torch.tensor([1., 2.]), torch.tensor([4.])])
+        a.delta, a.last_update = 2., 150
+        b = LookTeacher(a.s)
+        b.load_state_dict(copy.deepcopy(a.state_dict()))
+        self.assertEqual((b.delta, b.last_update, len(b.drops), b.drops.maxlen), (2., 150, 2, 20))
+
+
+class CrossDataset(unittest.TestCase):
+    def test_target_labels_are_mapped_and_source_labels_are_not(self):
+        import benchmark
+        from scripts.diagnose_crots_remote import EvaluationImages
+        from train_SRMP_remote import ManifestDataset
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / 'chips').mkdir()
+            Image.fromarray(np.zeros((8, 8, 3), np.uint8)).save(data / 'chips' / '1_0_0.png')
+            Image.fromarray(np.array([[0, 1, 2, 3, 4, 5, 255, 0]] * 8, np.uint8)).save(data / 'chips' / 'label.png')
+            for name in ('loveda_r2u', 'vh2pd_rgb', 'pd2vh_irrg'):
+                (data / 'benchmarks' / name / 'manifests').mkdir(parents=True)
+                for split in ('source_train', 'source_val', 'target_train', 'target_dev', 'target_eval'):
+                    label = '' if split == 'target_train' else 'chips/label.png'
+                    (data / 'benchmarks' / name / 'manifests' / f'{split}.csv').write_text(f'image,label\nchips/1_0_0.png,{label}\n')
+                (data / 'benchmarks' / name / 'metadata.json').write_text(json.dumps(dict(
+                    version='rs_bench_v2', source_task=name, classes=CONFIG['loveda']['classes'], target_dev_ids=[], target_eval_ids=[],
+                    counts=dict.fromkeys(('source_train', 'source_val', 'target_train', 'target_dev', 'target_eval'), 1))))
+            prepare(data)
+            before = (data / 'benchmarks/love2pd/metadata.json').stat().st_mtime_ns
+            prepare(data)  # a second call changes nothing
+            root = data / 'benchmarks' / 'love2pd'
+            self.assertEqual((root / 'metadata.json').stat().st_mtime_ns, before)
+            self.assertEqual(benchmark.describe(root)['source_task'], 'loveda_r2u')
+            self.assertEqual(EvaluationImages(root, 'target_eval', 7, 0)[0][1][0].tolist(), [2, 1, 0, 5, 255, 255, 255, 2])
+            self.assertEqual(ManifestDataset(root, 'target_dev', 'eval', 7, 8)[0][1][0].tolist(), [2, 1, 0, 5, 255, 255, 255, 2])
+            self.assertEqual(EvaluationImages(root, 'source_val', 7, 0)[0][1][0].tolist(), [0, 1, 2, 3, 4, 5, 255, 0])
+        names = CONFIG['loveda']['classes']
+        self.assertEqual([names[i] if i < 7 else None for i in ISPRS_TO_LOVEDA], ['road', 'building', 'background', 'forest', None, None])
+        self.assertTrue(set(REPORT) <= set(names))
+
+
+class QueueOrder(unittest.TestCase):
+    def test_every_job_exists_and_applies(self):
+        from scripts.run_v3 import HOSTS, PICST_HOSTS
+        jobs = queue_v3.build()
+        self.assertEqual(len(jobs), len({name for _, name, _ in jobs}))
+        produced = {name.split('/')[1] for _, name, _ in jobs if name.startswith('source/')} | {'vh2pd'}
+        for block, name, needs in jobs:
+            parts = name.split('/')
+            if parts[0] == 'source':
+                self.assertIn(parts[1], CONFIG['benchmarks'])
+                continue
+            self.assertIn(needs, produced, name)
+            if parts[0] == 'probe':
+                self.assertIn(parts[1], queue_v3.PROBES)
+            elif parts[0] == 'looks':
+                self.assertIsNotNone(resolve(meta(parts[1]), 'picst'))
+            else:
+                benchmark, host, arm, seed = parts
+                self.assertIn(host, HOSTS)
+                self.assertRegex(seed, r'^seed[123]$')
+                if arm == 'picst_v2':
+                    self.assertEqual(plan(meta(benchmark))['season'], 1)
+                elif arm != 'host':
+                    self.assertIn(host, PICST_HOSTS)
+                    self.assertIsNotNone(resolve(meta(benchmark), arm), name)
+        self.assertEqual({p for p in queue_v3.PROBES}, {n.split('/')[1] for _, n, _ in jobs if n.startswith('probe/')})
+
+    def test_rules_can_be_decided_by_the_queue(self):
+        names = {name for _, name, _ in queue_v3.build()}
+        for b, operators in collect_v3.OPERATORS.items():
+            p = plan(meta(b))
+            acts = [o for o, x in zip(('gsd', 'bands', 'season'), (p['scale'] != 1, p['planes'] != p['bands'], p['season'])) if x]
+            self.assertEqual(list(operators), acts)
+            for arm in ('host', 'picst', 'tta', *operators):
+                self.assertIn(f'{b}/dtst/{arm}/seed1', names)
+        for b in queue_v3.DIFFERENT:
+            for h in queue_v3.HOSTS:
+                for seed in (1, 2, 3):
+                    self.assertTrue({f'{b}/{h}/host/seed{seed}', f'{b}/{h}/picst/seed{seed}'} <= names)
+
+
+class QueueWork(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        (root / 'data').mkdir()
+        (root / 'source_40000.pth').touch()
+        self.queue = queue_v3.Queue(root / 'data', root / 'runs_v3', root / 'runs_v2', root / 'probes_v2')
+        self.wait, queue_v3.MAX_WAIT = queue_v3.MAX_WAIT, 0
+        self.addCleanup(setattr, queue_v3, 'MAX_WAIT', self.wait)
+
+    def test_one_worker_per_job_and_takeover(self):
+        first, second = (queue_v3.Claim(self.queue, 'b/h/host/seed1') for _ in range(2))
+        self.assertTrue(first.take())
+        self.assertFalse(second.take())
+        first.stop.set()  # the worker dies without releasing its claim
+        old = time.time() - queue_v3.STALE - 60
+        os.utime(first.path / 'beat', (old, old))
+        self.assertTrue(second.take())
+        second.release()
+        self.assertFalse(second.path.exists())
+
+    def test_order_failure_and_resume(self):
+        jobs = [('1', 'vh2pd_rgb/dtst/host/seed1', 'vh2pd'), ('1', 'pd2vh_irrg/dtst/host/seed1', 'pd2vh_irrg'),
+                ('1', 'vh2pd_rgb/dtst/tta/seed1', 'vh2pd'), ('2', 'source/pd2vh_irrg', None)]
+        log = self.queue.runs / 'order.txt'
+
+        def command(name):
+            script = f"import json, pathlib, sys\nopen(r'{log}', 'a').write({name!r} + '\\n')\n"
+            if name.startswith('source/'):
+                folder = self.queue.sources / 'pd2vh_irrg' / 'source'
+                script += (f"p = pathlib.Path(r'{folder}'); p.mkdir(parents=True); (p / 'last.pth').touch()\n"
+                           "(p / 'source_training_report.json').write_text(json.dumps({'completed': True}))\n")
+            elif '/tta/' in name:
+                script += 'sys.exit(1)\n'
+            else:
+                script += (f"p = pathlib.Path(r'{self.queue.runs / name}'); p.mkdir(parents=True)\n"
+                           "(p / 'RUN_STATE.json').write_text(json.dumps({'status': 'finished'}))\n")
+            return [sys.executable, '-c', script]
+        self.queue.command = command
+        refreshed = []
+        failed = queue_v3.work(self.queue, jobs, lambda: refreshed.append(1))
+        self.assertEqual(failed, {'vh2pd_rgb/dtst/tta/seed1'})
+        self.assertEqual(log.read_text().split(), ['vh2pd_rgb/dtst/host/seed1', 'vh2pd_rgb/dtst/tta/seed1', 'source/pd2vh_irrg',
+                                                   'pd2vh_irrg/dtst/host/seed1'])  # opened by its source model
+        self.assertEqual(len(refreshed), 4)
+        self.assertEqual([p.name for p in self.queue.claims.iterdir()], [])
+
+    def test_commands_point_to_existing_scripts(self):
+        for _, name, _ in queue_v3.build():
+            command = self.queue.command(name)
+            self.assertTrue(Path(command[2]).is_file(), command[2])
+            self.assertNotIn('GATE', command)
+
+
+class Tables(unittest.TestCase):
+    def test_score_is_the_trainers_miou(self):
+        from scripts.diagnose_crots_remote import summarize_matrix
+        rng = np.random.default_rng(0)
+        m = rng.integers(0, 50, (6, 6))
+        names = CONFIG['isprs']['classes']
+        self.assertAlmostEqual(float(collect_v3.score_of(m, names, None)), 100 * summarize_matrix(m)['miou'], places=6)
+        m[2], m[:, 2] = 0, 0  # an absent class is skipped, as in the trainer
+        self.assertAlmostEqual(float(collect_v3.score_of(m, names, None)), 100 * summarize_matrix(m)['miou'], places=6)
+        self.assertAlmostEqual(float(collect_v3.score_of(m, names, ['building'])),
+                               100 * summarize_matrix(m)['iou_by_class']['building'], places=6)
+
+    def test_interval(self):
+        rng = np.random.default_rng(0)
+        tiles = {str(i): (np.eye(6, dtype=int) * 50 + rng.integers(0, 9, (6, 6))).tolist() for i in range(14)}
+        better = {k: (np.array(v) + 40 * np.eye(6, dtype=int)).tolist() for k, v in tiles.items()}
+        self.assertEqual(collect_v3.paired_interval(tiles, tiles, CONFIG['isprs']['classes'], None)[:3], (0, 0, 0))
+        low, high, n, total = collect_v3.paired_interval(tiles, better, CONFIG['isprs']['classes'], None)
+        self.assertTrue(0 < low < high and n == total == 14)
+
+    def _suite(self, runs, score):
+        """RESULT.json of every run in the queue with the score score(benchmark, host, arm, seed)."""
+        for _, name, _ in queue_v3.build():
+            if name.split('/')[0] in ('source', 'looks', 'probe'):
+                continue
+            benchmark, host, arm, seed = name.split('/')
+            classes = meta(benchmark)['classes']
+            point = lambda i, s: dict(iteration=i, dev_miou=s, dev_score=s, test_miou=s, test_miou5=s, test_score=s,
+                                      test_iou=dict.fromkeys(classes, s))
+            value, folder = score(benchmark, host, arm, int(seed[4:])), runs / name
+            (folder / 'final').mkdir(parents=True)
+            tiles = {str(t): (np.eye(len(classes), dtype=int) * int(10 * value) + 9 + t).tolist() for t in range(5)}
+            (folder / 'final' / 'looks.json').write_text(json.dumps(dict(classes=classes, report_classes=None, splits=dict(
+                target_eval=dict(recorded=dict(tiles=tiles))))))
+            (folder / 'RUN_STATE.json').write_text(json.dumps(dict(status='finished')))
+            (folder / 'RESULT.json').write_text(json.dumps(dict(
+                benchmark=benchmark, host=host, arm=arm, seed=int(seed[4:]), classes=classes, report_classes=None,
+                endpoint=point(9000, value), curve=[point(0, 40.), point(9000, value)])))
+
+    def test_verdicts_and_files(self):
+        gain = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2)
+        cases = dict(good=lambda b, h, a, s: 50 + gain.get(a, 4) + .1 * s,
+                     late=lambda b, h, a, s: 50 + (gain.get(a, 4) if s == 1 else 0),  # seeds 2 and 3 cannot change a rule
+                     flat=lambda b, h, a, s: 50 + .1 * s)
+        for case, score in cases.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._suite(root / 'runs_v3', score)
+                out = collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3')
+                rules = json.loads((out / 'results.json').read_text())['rules']
+                states = {k: v[0] for k, v in rules.items()}
+                self.assertTrue((root / 'results_v3.zip').is_file())
+                self.assertEqual([p.name for p in root.glob('.results_v3-*')], [])
+                self.assertEqual(collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3'), out)
+                text = (out / 'RESULTS_V3.md').read_text(encoding='utf-8')
+                self.assertNotIn('nan', text)
+                if case != 'flat':
+                    self.assertEqual(set(states.values()), {'PASS'}, states)
+                    self.assertIn('55.2 ± 0.1 (3)' if case == 'good' else '| VH→PD RGB, DT-ST | +5.0 |', text)
+                else:
+                    self.assertEqual({k[:3] for k, v in states.items() if v == 'FAIL'}, {'R1 ', 'R2a', 'R2b', 'R3 '}, states)
+
+    def test_empty_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3')
+            self.assertTrue(all(v[0].startswith('open') for v in json.loads((out / 'results.json').read_text())['rules'].values()))
+
+
+if __name__ == '__main__':
+    unittest.main()

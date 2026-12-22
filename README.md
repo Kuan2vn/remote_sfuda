@@ -1,7 +1,7 @@
 # PIC-ST and SFDA baselines for remote-sensing segmentation (rs_bench_v2)
 
-Internal copy for the authors. Source-free domain adaptation, SegFormer-B2, five benchmarks.
-Method details: [docs/METHODS.md](docs/METHODS.md). Protocol: [docs/PROTOCOL_V2.md](docs/PROTOCOL_V2.md).
+Internal copy for the authors. Source-free domain adaptation, SegFormer-B2, seven benchmarks.
+**Current experiments: [docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md).** Method details: [docs/METHODS.md](docs/METHODS.md). Data and training: [docs/PROTOCOL_V2.md](docs/PROTOCOL_V2.md).
 Needs Linux with one NVIDIA GPU and conda (Miniforge, Miniconda or Anaconda in the home folder, or a loaded conda module).
 
 ## 1. Setup (once)
@@ -16,15 +16,13 @@ bash setup.sh        # conda env "picst" (Python 3.11), requirements, ~12 GB dat
 
 ## 2. Run
 
-**Current queue (since 2026-12-22): the probes.** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node, now runs only:
+**The v3 suite (current).** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node. It works through the experiments of [docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md), most decisive first: main table, ablations, controls and seeds on seven benchmarks.
 
-1. the inference-only probes of [docs/PROBES_GENERALIZATION.md](docs/PROBES_GENERALIZATION.md) that need no new model;
-2. the one source model they still need (`pd2vh_irrg`, job `source`);
-3. the remaining probes.
-
-- **Results:** send `probes_v2.zip`, refreshed after step 1 and at the end.
-- **Rerunning:** finished steps are skipped. A second job started while one runs exits at once.
-- **The suite is paused:** run_all.sh and run_alice.sbatch do not start the rs_bench_v2 suite below.
+- **More GPUs:** submit it several times, a few minutes apart (each job first updates the code); every job takes the next free run.
+- **Rerunning is safe:** finished runs are skipped, interrupted ones resume.
+- **What is left:** `python code/scripts/queue_v3.py --list`. Only a part: `V3_ONLY='vh2pd_rgb/dtst' bash run_all.sh`.
+- **Results:** send `results_v3.zip`, refreshed after every run. `results_v3/RESULTS_V3.md` holds the tables and the state of the rules fixed beforehand.
+- The rs_bench_v2 suite below is paused; run_all.sh and run_alice.sbatch do not start it.
 
 **The rs_bench_v2 suite (paused).** On one GPU machine, inside tmux:
 
@@ -41,6 +39,7 @@ Options: `BENCHMARKS="vh2pd_irrg vh2pd_rgb"`, `JOBS="dtst picst"`, `SEEDS="2 3"`
 | `pd2vh_irrg` | Potsdam IRRG file → Vaihingen IRRG | trained by job `source` |
 | `pdrgb2vh` | Potsdam RGB → Vaihingen IRRG | trained by job `source` |
 | `loveda_r2u` | LoveDA rural → urban | trained by job `source` |
+| `love2pd`, `love2vh` (v3 only) | LoveDA rural → Potsdam RGB, Vaihingen IRRG | the one of `loveda_r2u` |
 
 Jobs per benchmark (in order): `source`, `gate` (PIC-ST gate G), then the hosts with their main PIC-ST arms and the other baselines (`dtst`, `picst_tree`, `picst`, `stable_st`, `picst_tree_stable`, `picst_stable`, `s3t_sfda`, `picst_tree_s3t`, `picst_s3t`, `snd`, `prosfda`, `stcgn`, `dgle`), then the PIC-ST variants on all three hosts (`picst_veg*`, `picst_c0_tree*`, `picst_c0*`). PIC-ST job names are `picst[_<mode>][_<host>]`; see `docs/METHODS.md`. Gate arms (`picst`, `picst_c0*`) finish immediately as `not_applicable` when G enables no class. A single job:
 
@@ -50,7 +49,7 @@ python code/scripts/run_v2.py --job picst --benchmark vh2pd_irrg --seed 1
 
 ## 3. Results to send
 
-Probes: `probes_v2.zip` (see section 2). Suite:
+The v3 suite: `results_v3.zip` (see section 2). The paused v2 suite:
 
 ```bash
 python collect_results.py     # also run automatically after every job of run_suite_v2.sh

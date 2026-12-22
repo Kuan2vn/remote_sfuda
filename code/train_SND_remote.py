@@ -481,6 +481,17 @@ def execute_stage(stage, recipe, args, signature):
         from scripts.rs_baselines import build_baseline
         runtime.baseline = build_baseline(runtime, args.baseline_settings, args.device)
         runtime.method = 'RS_baseline_' + args.baseline_settings['method']
+    if getattr(args, 'restoration_settings', None) is not None:
+        from scripts.restoration import LookTeacher
+        frozen = None
+        if args.restoration_settings['reader'] == 'source':
+            state = load_checkpoint(args.source_checkpoint)
+            frozen = make_model(NC(), architecture=state['architecture'])
+            frozen[0].load_state_dict(state['feature_extractor'], strict=True)
+            frozen[1].load_state_dict(state['classifier'], strict=True)
+            frozen = tuple(m.to(args.device).eval().requires_grad_(False) for m in frozen)
+            del state
+        runtime.restoration = LookTeacher(args.restoration_settings, frozen)
     if getattr(args, 'dtst_settings', None):
         from scripts.dtst_remote import TeacherFeedback
         runtime.dtst_settings = args.dtst_settings
@@ -550,6 +561,7 @@ def main(dtst_settings=None):
     parser.add_argument('--recovery-config', type=Path, help='Opt-in target-only semantic recovery on DT-ST')
     parser.add_argument('--pheno-config', type=Path, help='Opt-in phenology C0/C1 arms on raw DT-ST')
     parser.add_argument('--baseline-config', type=Path, help='Opt-in re-implemented RS baselines (S3T-SFDA, St-CGN) on the DT-ST host')
+    parser.add_argument('--restore-config', type=Path, help='Opt-in PIC-ST looks of the teacher (scripts/restoration.py)')
     parser.add_argument('--gsd-stop-updates', type=int, help='Pilot main endpoint without changing the LR horizon')
     parser.add_argument('--gsd-target-limit', type=int, default=0)
     parser.add_argument('--gsd-eval-limit', type=int, default=0)
@@ -720,6 +732,15 @@ def main(dtst_settings=None):
             parser.error('Phenology arms require raw DT-ST without other auxiliaries')
         from scripts.dtst_phenology import validate_phenology
         args.phenology_settings = validate_phenology(json.loads(args.pheno_config.read_text()))
+    args.restoration_settings = None
+    if args.restore_config:
+        if not dtst_settings or args.aux_config or args.gsd_settings['arm'] != 'raw' or args.geometry_config or \
+                args.recovery_config or args.pheno_config:
+            parser.error('Teacher looks require a raw host without other auxiliaries')
+        if args.baseline_settings and args.baseline_settings['method'] != 's3t_sfda':
+            parser.error('This baseline builds its own teacher labels; PIC-ST cannot act on them')
+        from scripts.restoration import validate as validate_looks
+        args.restoration_settings = validate_looks(json.loads(args.restore_config.read_text()))
     if args.geometry_config:
         bank_only = (args.gsd_settings.get('scout', {}).get('variant') == 'source_bank' and
                      args.gsd_settings['scout'].get('support') is False)
@@ -932,6 +953,11 @@ def main(dtst_settings=None):
         protocol['method'] = 'DTST_phenology'
         protocol['selector_scope'] = 'C0 teacher tree-logit offset from leaf-off counterfactual; C1 class-conditional leaf-off student input edit'
         protocol['code_sha256']['scripts/dtst_phenology.py'] = sha256_file(ROOT/'scripts/dtst_phenology.py')
+    if args.restoration_settings is not None:
+        protocol['restoration'] = args.restoration_settings
+        protocol['method'] = 'PICST_' + args.restoration_settings['arm']
+        protocol['code_sha256'].update({name: sha256_file(ROOT/name) for name in
+                                       ('scripts/restoration.py', 'scripts/dtst_phenology.py')})
     if args.aux_settings:
         protocol['method'] = 'snd_srmp_aux'
         protocol['auxiliary'] = args.aux_settings
