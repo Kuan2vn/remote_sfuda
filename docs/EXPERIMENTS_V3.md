@@ -53,9 +53,11 @@ clutter have no counterpart in LoveDA and are ignored.
 - **Something else than the core:** `V3_ONLY='love2vh/dtst' bash run_all.sh` runs every job, on hold or not, whose "block name"
   matches this regular expression.
 - **Output:** one file, `results_v3.zip`, refreshed after every job. It holds the tables, curves and logs, no checkpoints.
-- **Time:** roughly 2-3 GPU hours per run on a P100, judging from the v2 runs, so 42-63 hours for the 21 adaptation runs of the
-  core, plus one source model of 40000 updates (not timed on a P100). Runs of `pd2vh_irrg` whose teacher reads an enlarged look
-  take longer. More GPUs shorten this.
+- **Time:** in the v2 runs 1000 updates took about 10 minutes with DT-ST and 19 with Stable-ST, evaluation included, so about
+  1.5 and 3 GPU hours per run. The restored look adds about 5% to an update, and about 40% on `pd2vh_irrg`, where it is enlarged.
+  The 21 adaptation runs of the core need about 35 GPU hours. The source model of 40000 updates comes on top: 12 hours on a T4,
+  less on a faster GPU. More GPUs shorten this.
+- **GPU memory:** up to 10.0 GiB with DT-ST and 13.3 GiB with Stable-ST, measured at full batch size on a T4 (15 GiB).
 - **Disk:** about 0.1 GB per finished run (the last checkpoint), and 1-2 GB more while a run is active.
 
 ## 3. Protocol
@@ -111,7 +113,7 @@ its decisive part for the trained models.
 |---|---|
 | K1-K4 pass | The method is settled as it is. Next come the missing cells of the main table and more seeds |
 | K1 misses only because one pair lies between −1.0 and 0 | Seed 2 of all five pairs runs, not only of that one, and K1 is read on the mean of both seeds |
-| K1 fails otherwise | The rest stays on hold. The method changes once and only the runs with a restored look are repeated; hosts, TTA teachers and source model stay valid. What to change is read from K3, K4, the first labels and the logs (section 7), not from the test split. Since a test result has then led to the change, the claim for the changed method rests on `pdrgb2vh` and `love2vh`, whose test splits no decision has read |
+| K1 fails otherwise | The rest stays on hold. The method changes once and only the runs with a restored look are repeated; hosts, TTA teachers and source model stay valid. What to change is read from K3, K4, the first labels and the logs (section 7), not from the test split. Since a test result has then led to the change, the claim for the changed method rests on `pdrgb2vh` and `love2vh`, whose test scores no decision has read |
 | K2 fails | No claim on acquisition knowledge: a generic ensemble does as well |
 | K3 fails for GSD or season | That operator is removed: it has been tested in both directions |
 | K3 fails for bands | `visible_kept` runs on `vh2pd_rgb`: is the rebuilt NIR band at fault, or the visible bands that move with it? |
