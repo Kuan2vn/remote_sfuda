@@ -1,5 +1,5 @@
-"""The queue behind run_all.sh: the core of docs/EXPERIMENTS_V3.md, 15 training runs, most decisive first. The rest of the
-suite is on hold and runs only if it is asked for.
+"""The queue behind run_all.sh: the core of docs/EXPERIMENTS_V3.md, 22 training runs that settle the method, most decisive
+first. The rest of the suite is on hold and runs only if it is asked for.
 
   python code/scripts/queue_v3.py            work through the core on this GPU until nothing is left to do
   python code/scripts/queue_v3.py --list     show its jobs and their state (with --only . also those on hold)
@@ -34,8 +34,12 @@ HOSTS = ('dtst', 's3t', 'stable_st')
 DIFFERENT = ('vh2pd_rgb', 'vh2pd_irrg', 'pd2vh_irrg', 'love2pd', 'love2vh', 'pdrgb2vh')  # source and target differ
 SOURCE_TASK = {'vh2pd_rgb': 'vh2pd', 'vh2pd_irrg': 'vh2pd', 'love2pd': 'loveda_r2u', 'love2vh': 'loveda_r2u'}
 FACTORIAL = ('gsd', 'bands', 'season', 'gsd_bands', 'gsd_season', 'bands_season')
-WITHOUT = {  # operator -> the arm that is PIC-ST without it, and the benchmark on which the core trains this arm
-    'gsd': ('bands_season', 'vh2pd_irrg'), 'season': ('gsd_bands', 'vh2pd_irrg'), 'bands': ('gsd_season', 'vh2pd_rgb')}
+# What the core trains besides the pairs of host and PIC-ST, and on which benchmarks (DT-ST host)
+ENSEMBLE = ('vh2pd_irrg', 'pd2vh_irrg')  # the generic TTA teacher
+RIVALS = {  # other uses of the restored image, where they have their best chance
+    'aligned': ('love2pd', 'vh2pd_irrg'), 'restored_only': ('love2pd',), 'source_reader': ('vh2pd_irrg',)}
+WITHOUT = {  # operator -> the arm that is PIC-ST without it
+    'gsd': ('bands_season', ENSEMBLE), 'season': ('gsd_bands', ENSEMBLE), 'bands': ('gsd_season', ('vh2pd_rgb',))}
 USE = ('restored_only', 'aligned', 'source_reader', 'season_both', 'season_native')
 ABLATION = {  # DT-ST host; host, picst and (for the first three) tta run in the earlier blocks
     'vh2pd_rgb': ('reversed', 'picst_v2', *FACTORIAL, *USE, 'visible_kept'),
@@ -76,13 +80,14 @@ def build():
     source(CORE, 'loveda_r2u')                       # with another source dataset (its model exists since the v2 suite)?
     looks(CORE, 'love2pd')
     pair(CORE, 'love2pd', 'dtst')
-    run(CORE, 'vh2pd_irrg', 'dtst', 'tta')           # is it more than an ensemble of views?
-    source(CORE, 'pd2vh_irrg')                       # does it work in the opposite direction?
+    source(CORE, 'pd2vh_irrg')                       # in the opposite direction?
     looks(CORE, 'pd2vh_irrg')
     pair(CORE, 'pd2vh_irrg', 'dtst')
     pair(CORE, 'vh2pd_rgb', 'stable_st')             # on another host?
-    for arm, b in WITHOUT.values():                  # which operator carries the gain?
-        run(CORE, b, 'dtst', arm)
+    # more than an ensemble of views? is another use of the restored image better? which operator is needed?
+    for arm, benchmarks in (('tta', ENSEMBLE), *RIVALS.items(), *WITHOUT.values()):
+        for b in benchmarks:
+            run(CORE, b, 'dtst', arm)
 
     # On hold: the rest of the suite
     for b in ('vh2pd_rgb', 'vh2pd_irrg'):           # 1. does it work, and is it more than an ensemble of views?

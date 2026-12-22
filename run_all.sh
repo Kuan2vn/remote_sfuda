@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What run_alice.sbatch runs: the core of docs/EXPERIMENTS_V3.md, 15 training runs, most decisive first
+# What run_alice.sbatch runs: the core of docs/EXPERIMENTS_V3.md, 22 training runs, most decisive first
 # (code/scripts/queue_v3.py). The rest of the suite is on hold.
 #   bash run_all.sh                                  on a GPU node, or: sbatch run_alice.sbatch
 #   python code/scripts/queue_v3.py --list           the jobs of the core and their state

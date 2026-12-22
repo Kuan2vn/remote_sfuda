@@ -16,7 +16,7 @@ bash setup.sh        # conda env "picst" (Python 3.11), requirements, ~12 GB dat
 
 ## 2. Run
 
-**The v3 suite (current).** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node. It runs the core of [docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md), most decisive first: 15 training runs on four benchmarks that show whether PIC-ST works and which part of it carries the gain. The rest of the suite is on hold.
+**The v3 suite (current).** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node. It runs the core of [docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md), most decisive first: 22 training runs on four benchmarks that settle the method. Does PIC-ST work, in which form, and which part of it carries the gain? The rest of the suite is on hold.
 
 - **More GPUs:** submit it several times, a few minutes apart (each job first updates the code); every job takes the next free run.
 - **Rerunning is safe:** finished runs are skipped, interrupted ones resume.

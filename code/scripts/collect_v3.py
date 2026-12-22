@@ -21,7 +21,7 @@ import numpy as np
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
-from scripts.queue_v3 import CORE, DIFFERENT, HOSTS, WITHOUT, build  # noqa: E402
+from scripts.queue_v3 import CORE, DIFFERENT, ENSEMBLE, HOSTS, RIVALS, WITHOUT, build  # noqa: E402
 
 BENCHMARKS = (*DIFFERENT, 'loveda_r2u')
 TITLE = dict(vh2pd_rgb='VH→PD RGB', vh2pd_irrg='VH→PD IRRG', pd2vh_irrg='PD→VH IRRG', pdrgb2vh='PD RGB→VH',
@@ -133,7 +133,7 @@ def main_effects(results, key='test_score', host='dtst'):
 
 
 def verdicts(results):
-    """The rules of docs/EXPERIMENTS_V3.md: {rule: (state, evidence)}. K1-K3 belong to the core, R1-R4 to the whole suite and
+    """The rules of docs/EXPERIMENTS_V3.md: {rule: (state, evidence)}. K1-K4 belong to the core, R1-R4 to the whole suite and
     are left out until one of its other runs has finished. Claims read the test split, decisions about the method the dev
     split, with and without the clutter class (evidence: first / second number)."""
     R, out = RULES, {}
@@ -161,13 +161,19 @@ def verdicts(results):
 
     core = {name for block, name, _ in build() if block == CORE}
     works('K1 it works (test)', [tuple(n.split('/')[:2]) for n in sorted(core) if '/picst/' in n], R['core_positive'])
-    margin = results.gain('vh2pd_irrg', 'dtst', 'picst', 'tta')
-    rule('K2 more than an ensemble of views (test)', int(margin is not None), 1, bool(margin and margin >= R['knowledge_gain']),
-         '·' if margin is None else f"PIC-ST - TTA: {TITLE['vh2pd_irrg']} {margin:+.2f}")
-    for operator, (arm, benchmark) in WITHOUT.items():
-        have = {b: g for b in (benchmark,) if (g := dev_gain(b, arm)) is not None}
-        rule(f'K3 the operator "{operator}" is needed (dev)', len(have), 1, lowest(have) >= R['operator_effect'],
+    views = {b: g for b in ENSEMBLE if (g := results.gain(b, 'dtst', 'picst', 'tta')) is not None}
+    rule('K2 more than an ensemble of views (test)', len(views), len(ENSEMBLE),
+         bool(views) and np.mean(list(views.values())) >= R['knowledge_gain'] and min(views.values()) > 0,
+         'PIC-ST - TTA: ' + ', '.join(f'{TITLE[b]} {g:+.2f}' for b, g in views.items()))
+    for operator, (arm, where) in WITHOUT.items():
+        have = {b: g for b in where if (g := dev_gain(b, arm)) is not None}
+        rule(f'K3 the operator "{operator}" is needed (dev)', len(have), len(where), lowest(have) >= R['operator_effect'],
              'PIC-ST - PIC-ST without it: ' + ', '.join(f'{TITLE[b]} {both(g)}' for b, g in have.items()))
+    for arm, where in RIVALS.items():
+        have = {b: g for b in where if (g := dev_gain(b, arm)) is not None}
+        rule(f'K4 {arm} is not better than two looks (dev)', len(have), len(where),
+             bool(have) and min(map(min, have.values())) >= R['use_margin'],
+             f'PIC-ST - {arm}: ' + ', '.join(f'{TITLE[b]} {both(g)}' for b, g in have.items()))
     if not {'/'.join((*k[:3], f'seed{k[3]}')) for k in results.runs} - core:
         return out
 
@@ -264,10 +270,12 @@ def report(results, status):
                                                             label_score(b, 'recorded')) for b in names])
         rows.append(['season shift d'] + [f"{results.looks[b]['season_shift']:.2f}" for b in names])
         lines += table(['Arm'] + [TITLE[b] for b in names], rows)
-        lines += ['PIC-ST labels if the GSD factor or the season shift d were wrong by the given factor (picst = right):', '']
+        lines += ['PIC-ST labels with one setting changed: the GSD factor or the season shift d wrong by the given factor, or the '
+                  'recorded and the restored look weighted 1:2 or 2:1 (picst: the right factors, weights 1:1):', '']
         lines += table(['Arm'] + [TITLE[b] for b in names],
                        [[a] + [signed(None if label_score(b, a) is None else label_score(b, a) - label_score(b, 'recorded'))
-                               for b in names] for a in ('gsd x0.5', 'gsd x0.71', 'picst', 'gsd x1.41', 'gsd x2', 'd x0.5', 'd x2')])
+                               for b in names] for a in ('gsd x0.5', 'gsd x0.71', 'picst', 'gsd x1.41', 'gsd x2', 'd x0.5', 'd x2',
+                                              'looks 1:2', 'looks 2:1')])
     else:
         lines += ['·', '']
 

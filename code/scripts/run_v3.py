@@ -164,6 +164,8 @@ def main():
     from scripts.restoration import ARMS
     if args.arm != 'host' and (args.arm not in (*ARMS, 'picst_v2') or args.host not in PICST_HOSTS):
         ap.error(f'no arm {args.arm} on {args.host}')
+    if (args.host, args.arm) == ('stable_st', 'aligned'):
+        ap.error('Stable-ST weights pixels with teacher features on the grid of a 512 pixel input; aligned inputs are smaller')
     run = args.runs / args.benchmark / args.host / args.arm / f'seed{args.seed}'
     run.mkdir(parents=True, exist_ok=True)
     done = run / 'RUN_STATE.json'

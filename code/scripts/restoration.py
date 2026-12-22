@@ -45,7 +45,7 @@ ARMS = {
     'bands_season':  dict(bands=True, season=True),
     # how the restored look is used
     'restored_only': dict(_ALL, use='only'),          # the teacher never reads the recorded image
-    'aligned':       dict(_ALL, use='input'),         # input alignment: teacher, student and test read the restored image
+    'aligned':       dict(gsd=True, bands=True, use='input'),  # the usual input alignment: student and test read it too
     'source_reader': dict(_ALL, reader='source'),     # the frozen source model reads the restored look
     'season_both':   dict(_ALL, season_both=True),    # the season shift on both looks
     'season_native': dict(season=True, use='only'),   # the season shift alone, at full strength (the earlier PIC-ST C0)
@@ -104,7 +104,7 @@ def _settings(meta, arm, table):
         if spec.get('use') == 'input':
             if look['scale'] > 1:
                 return None  # training on enlarged images does not fit the GPU of the host
-            align, looks = dict(scale=look['scale'], planes=look['planes']), [dict(recorded, season=look['season'])]
+            align, looks = dict(scale=look['scale'], planes=look['planes']), [recorded]
     vegetation, ground = VEGETATION[len(meta['classes'])]
     return dict(looks=looks, reader=spec.get('reader', 'teacher'), align=align, bands=p['bands'],
                 vegetation=vegetation, ground=list(ground), estimator=dict(ESTIMATOR))

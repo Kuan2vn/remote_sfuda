@@ -4,7 +4,7 @@
          [--arms all | picst tta ...] [--align <restoration.json of an input-aligned run>] [--limit N]
 
 On a source model with --arms all this is the label-quality study: how good are the first teacher labels of every arm, and
-of PIC-ST if the GSD factor or the season shift were off by a known factor (sweep)?
+of PIC-ST if the GSD factor, the season shift or the equal weight of the two looks were different (sweep)?
 On a trained model it gives the reported test scores per tile (for paired tests between runs) and shows what fused looks
 would add at test time. Writes looks.json: per arm and split the confusion matrix of every tile, and the season shift d,
 which is estimated without labels on 120 unlabelled training images, as at the start of training.
@@ -43,7 +43,8 @@ def load_model(path, classes, device, align=None):
 
 
 def sweep(settings):
-    """PIC-ST with a wrong GSD factor or a wrong season shift: {name: settings}. The right values are x1 (picst)."""
+    """PIC-ST with a wrong GSD factor or season shift (picst is x1), or with its recorded and restored look weighted 1:2 or
+    2:1 instead of 1:1: {name: settings}."""
     recorded, restored = settings['looks']
     looks = {}
     if restored['scale'] != 1:
@@ -51,7 +52,9 @@ def sweep(settings):
                       if restored['scale'] * m <= MAX_SCALE})
     if restored['season']:
         looks.update({f'd x{m:g}': dict(restored, season=restored['season'] * m) for m in (.5, 2)})
-    return {name: dict(settings, looks=[recorded, look]) for name, look in looks.items()}
+    looks = {name: [recorded, look] for name, look in looks.items()}
+    looks.update({'looks 1:2': [recorded, restored, restored], 'looks 2:1': [recorded, recorded, restored]})
+    return {name: dict(settings, looks=pair) for name, pair in looks.items()}
 
 
 def season_shift(root, arms, encoder, classifier, device):

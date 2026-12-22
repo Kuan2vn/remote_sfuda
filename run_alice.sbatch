@@ -1,5 +1,5 @@
 #!/bin/bash
-# ALICE3: runs run_all.sh on one P100, i.e. the core of docs/EXPERIMENTS_V3.md (15 training runs); the rs_bench_v2 suite
+# ALICE3: runs run_all.sh on one P100, i.e. the core of docs/EXPERIMENTS_V3.md (22 training runs); the rs_bench_v2 suite
 # (run_suite_v2.sh) is paused.
 # Usage, from the repository folder:
 #   sbatch run_alice.sbatch

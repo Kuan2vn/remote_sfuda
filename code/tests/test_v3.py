@@ -73,11 +73,13 @@ class Metadata(unittest.TestCase):
         self.assertAlmostEqual(back['scale'], 9 / 5)
         self.assertEqual((back['season'], back['planes']), (-1, ['NIR', 'G', 'B']))
         self.assertEqual(len(resolve(meta('pd2vh_irrg'), 'tta')['looks']), 4)
+        s = resolve(meta('vh2pd_irrg'), 'aligned')                   # images only: no second look, no season shift
+        self.assertEqual((s['align']['planes'], s['looks'][0]['season'], len(s['looks'])), (['NIR', 'G', 'G'], 0, 1))
         self.assertIsNone(resolve(meta('pd2vh_irrg'), 'aligned'))    # enlarged student input
         self.assertIsNone(resolve(meta('love2vh'), 'season'))        # same season
         self.assertIsNone(resolve(meta('love2pd'), 'gsd_season'))    # repeats picst
 
-    def test_sweep_changes_one_number_of_the_restored_look(self):
+    def test_sweep_changes_one_setting(self):
         from scripts.evaluate_looks import sweep
         names = {'vh2pd_rgb': ['gsd x0.5', 'gsd x0.71', 'gsd x1.41', 'gsd x2', 'd x0.5', 'd x2'],
                  'pd2vh_irrg': ['gsd x0.5', 'gsd x0.71', 'gsd x1.41', 'd x0.5', 'd x2'],  # x2 would be 3.6 times larger
@@ -85,8 +87,11 @@ class Metadata(unittest.TestCase):
         for name, expected in names.items():
             s = resolve(meta(name), 'picst')
             arms = sweep(s)
-            self.assertEqual(list(arms), expected)
+            self.assertEqual(list(arms), [*expected, 'looks 1:2', 'looks 2:1'])
             for arm, changed in arms.items():
+                if arm.startswith('looks'):
+                    self.assertEqual([changed['looks'].count(k) for k in s['looks']], [int(n) for n in arm[6:].split(':')])
+                    continue
                 (recorded, look), (same, right) = changed['looks'], s['looks']
                 key, factor = ('scale' if arm.startswith('gsd') else 'season'), float(arm.split('x')[1])
                 self.assertEqual(recorded, same)
@@ -231,18 +236,24 @@ class QueueOrder(unittest.TestCase):
     def test_core(self):
         jobs = [(name, needs) for block, name, needs in queue_v3.build() if block == queue_v3.CORE]
         runs = {name.removesuffix('/seed1') for name, _ in jobs if name.count('/') == 3}
-        controls = {'vh2pd_irrg/dtst/tta', 'vh2pd_irrg/dtst/bands_season', 'vh2pd_irrg/dtst/gsd_bands', 'vh2pd_rgb/dtst/gsd_season',
-                    'vh2pd_rgb/stable_st/host', 'vh2pd_rgb/stable_st/picst'}
-        self.assertEqual(runs, controls | {f'{b}/dtst/{a}' for b in ('vh2pd_rgb', 'vh2pd_irrg', 'love2pd', 'pd2vh_irrg')
-                                           for a in ('host', 'picst')})
+        pairs = {f'{b}/dtst/{a}' for b in ('vh2pd_rgb', 'vh2pd_irrg', 'love2pd', 'pd2vh_irrg') for a in ('host', 'picst')} | \
+            {'vh2pd_rgb/stable_st/host', 'vh2pd_rgb/stable_st/picst'}
+        controls = {f'{b}/dtst/{a}' for b, arms in dict(
+            vh2pd_irrg=('tta', 'bands_season', 'gsd_bands', 'aligned', 'source_reader'),
+            pd2vh_irrg=('tta', 'bands_season', 'gsd_bands'),
+            love2pd=('aligned', 'restored_only'), vh2pd_rgb=('gsd_season',)).items() for a in arms}
+        self.assertEqual(runs, pairs | controls)
+        order = [name.removesuffix('/seed1') for name, _ in jobs]
+        self.assertLess(max(map(order.index, pairs)), min(map(order.index, controls)), 'does it work? comes first')
         self.assertEqual({name for name, _ in jobs if name.count('/') != 3},
                          {'source/loveda_r2u', 'source/pd2vh_irrg'} | {f'looks/{r[:-10]}' for r in runs if r.endswith('/dtst/host')})
         self.assertTrue({needs for _, needs in jobs} <= {None, 'vh2pd', 'loveda_r2u', 'pd2vh_irrg'})
         self.assertEqual([b for b, _, _ in queue_v3.build()[:len(jobs)]], [queue_v3.CORE] * len(jobs))
-        for operator, (arm, benchmark) in queue_v3.WITHOUT.items():  # one look is recorded, the other lacks only this operator
-            full, less = (resolve(meta(benchmark), a)['looks'] for a in ('picst', arm))
+        for operator, (arm, benchmarks) in queue_v3.WITHOUT.items():  # one look is recorded, the other lacks only this operator
             key = dict(gsd='scale', bands='planes', season='season')[operator]
-            self.assertEqual(less, [full[0], dict(full[1], **{key: full[0][key]})])
+            for benchmark in benchmarks:
+                full, less = (resolve(meta(benchmark), a)['looks'] for a in ('picst', arm))
+                self.assertEqual(less, [full[0], dict(full[1], **{key: full[0][key]})])
 
     def test_only_the_core_runs_unless_asked(self):
         def listed(*arguments, only=''):
@@ -368,7 +379,8 @@ class Tables(unittest.TestCase):
                 benchmark=benchmark, host=host, arm=arm, seed=int(seed[4:]), classes=classes, report_classes=None,
                 endpoint=point(9000, value), curve=[point(0, 40.), point(9000, value)])))
 
-    GAIN = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2)
+    GAIN = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2,
+                aligned=4, restored_only=4, source_reader=4)
 
     def _collect(self, root, score, **options):
         self._suite(root / 'runs_v3', score, **options)
@@ -387,7 +399,7 @@ class Tables(unittest.TestCase):
         for case, score in cases.items():
             with tempfile.TemporaryDirectory() as tmp:
                 out, states, text = self._collect(Path(tmp), score)
-                self.assertEqual({k[:2] for k in states}, {'K1', 'K2', 'K3', 'R1', 'R2', 'R3', 'R4'})
+                self.assertEqual({k[:2] for k in states}, {'K1', 'K2', 'K3', 'K4', 'R1', 'R2', 'R3', 'R4'})
                 if case != 'flat':
                     self.assertEqual(set(states.values()), {'PASS'}, states)
                     self.assertIn('55.2 ± 0.1 (3)' if case == 'good' else '| VH→PD RGB, DT-ST | +5.0 |', text)
@@ -402,21 +414,25 @@ class Tables(unittest.TestCase):
         cases = dict(good=lambda b, h, a, s: 50 + gain[a],
                      one_host_only=lambda b, h, a, s: 50 + (gain[a] if h == 'dtst' else -.5 * (a == 'picst')),
                      only_large_gaps=lambda b, h, a, s: 50 + gain[a] * (3 if b == 'love2pd' else .1),
+                     one_direction=lambda b, h, a, s: 50 + (6 if (b, a) == ('pd2vh_irrg', 'tta') else gain[a]),
+                     simpler=lambda b, h, a, s: 50 + (6 if (b, a) == ('love2pd', 'aligned') else gain[a]),
                      clutter=lambda b, h, a, s: (50 + gain[a], 50 + (gain[a] if a != 'gsd_season' else 5)))
         failed = dict(good=set(), one_host_only={'K1 it works (test)'},
                       only_large_gaps={'K1 it works (test)', 'K2 more than an ensemble of views (test)'} |
                       {f'K3 the operator "{o}" is needed (dev)' for o in queue_v3.WITHOUT},
+                      one_direction={'K2 more than an ensemble of views (test)'},   # a mean gain is not enough
+                      simpler={'K4 aligned is not better than two looks (dev)'},    # nor is one benchmark of two
                       clutter={'K3 the operator "bands" is needed (dev)'})  # both readings of the dev split have to agree
         for case, score in cases.items():
             with tempfile.TemporaryDirectory() as tmp:
                 _, states, text = self._collect(Path(tmp), score, only_core=True)
-                self.assertEqual(len(states), 5, 'the rules of the whole suite stay out of the core')
+                self.assertEqual(len(states), 8, 'the rules of the whole suite stay out of the core')
                 self.assertEqual({k for k, v in states.items() if v != 'PASS'}, failed[case], case)
                 self.assertTrue(all(v in ('PASS', 'FAIL') for v in states.values()), states)
                 self.assertNotIn('S3T-SFDA', text)     # nothing has run in these rows and columns
                 self.assertNotIn('LoveDA R→U', text)
                 self.assertIn('| gsd_season (PIC-ST without bands) |', text)
-                self.assertIn('Jobs of the core: 14 finished, 6 open.', text)
+                self.assertIn('Jobs of the core: 21 finished, 6 open.', text)
 
     def test_empty_suite(self):
         with tempfile.TemporaryDirectory() as tmp:
