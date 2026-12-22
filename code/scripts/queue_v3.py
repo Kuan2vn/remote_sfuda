@@ -1,8 +1,10 @@
-"""The queue behind run_all.sh: every experiment of docs/EXPERIMENTS_V3.md, most decisive first.
+"""The queue behind run_all.sh: the core of docs/EXPERIMENTS_V3.md, 15 training runs, most decisive first. The rest of the
+suite is on hold and runs only if it is asked for.
 
-  python code/scripts/queue_v3.py            work through the queue on this GPU until nothing is left to do
-  python code/scripts/queue_v3.py --list     show every job and its state
-  V3_ONLY='vh2pd_rgb/dtst' bash run_all.sh   only the jobs whose "<block> <name>" matches this regular expression
+  python code/scripts/queue_v3.py            work through the core on this GPU until nothing is left to do
+  python code/scripts/queue_v3.py --list     show its jobs and their state (with --only . also those on hold)
+  V3_ONLY='love2vh/dtst' bash run_all.sh     instead of the core, every job, on hold or not, whose "<block> <name>" matches
+                                             this regular expression
 
 Several SLURM jobs may work on the same folder: each takes the next free job. A job that was cut off (time limit, node
 failure) is taken over after 30 minutes without a sign of life and resumes from its last checkpoint. A job that fails is
@@ -27,10 +29,13 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 
+CORE = 'core'  # the block that runs by default
 HOSTS = ('dtst', 's3t', 'stable_st')
 DIFFERENT = ('vh2pd_rgb', 'vh2pd_irrg', 'pd2vh_irrg', 'love2pd', 'love2vh', 'pdrgb2vh')  # source and target differ
 SOURCE_TASK = {'vh2pd_rgb': 'vh2pd', 'vh2pd_irrg': 'vh2pd', 'love2pd': 'loveda_r2u', 'love2vh': 'loveda_r2u'}
 FACTORIAL = ('gsd', 'bands', 'season', 'gsd_bands', 'gsd_season', 'bands_season')
+WITHOUT = {  # operator -> the arm that is PIC-ST without it, and the benchmark on which the core trains this arm
+    'gsd': ('bands_season', 'vh2pd_irrg'), 'season': ('gsd_bands', 'vh2pd_irrg'), 'bands': ('gsd_season', 'vh2pd_rgb')}
 USE = ('restored_only', 'aligned', 'source_reader', 'season_both', 'season_native')
 ABLATION = {  # DT-ST host; host, picst and (for the first three) tta run in the earlier blocks
     'vh2pd_rgb': ('reversed', 'picst_v2', *FACTORIAL, *USE, 'visible_kept'),
@@ -42,21 +47,44 @@ STALE, BEAT, WAIT, MAX_WAIT = 1800, 60, 300, 7200  # seconds
 
 
 def build():
-    """[(block, name, needs)]; needs = the source task whose model the job reads (None for a source job)."""
-    jobs = []
+    """[(block, name, needs)], the core first; needs = the source task whose model the job reads (None for a source job)."""
+    jobs = {}
+
+    def add(block, name, needs):
+        jobs.setdefault(name, (block, name, needs))  # a job of the core is not repeated in a later block
 
     def run(block, benchmark, host, arm='host', seed=1):
-        jobs.append((block, f'{benchmark}/{host}/{arm}/seed{seed}', SOURCE_TASK.get(benchmark, benchmark)))
+        add(block, f'{benchmark}/{host}/{arm}/seed{seed}', SOURCE_TASK.get(benchmark, benchmark))
 
     def looks(block, benchmark):
-        jobs.append((block, f'looks/{benchmark}', SOURCE_TASK.get(benchmark, benchmark)))
+        add(block, f'looks/{benchmark}', SOURCE_TASK.get(benchmark, benchmark))
 
     def source(block, benchmark):
-        jobs.append((block, f'source/{benchmark}', None))
+        add(block, f'source/{benchmark}', None)
 
     def probe(block, name, benchmark):
-        jobs.append((block, f'probe/{name}', SOURCE_TASK.get(benchmark, benchmark)))
+        add(block, f'probe/{name}', SOURCE_TASK.get(benchmark, benchmark))
 
+    def pair(block, benchmark, host):
+        for arm in ('host', 'picst'):
+            run(block, benchmark, host, arm)
+
+    for b in ('vh2pd_irrg', 'vh2pd_rgb'):           # The core. Label quality on the frozen source model (no training)
+        looks(CORE, b)
+    for b in ('vh2pd_irrg', 'vh2pd_rgb'):           # does it work?
+        pair(CORE, b, 'dtst')
+    source(CORE, 'loveda_r2u')                       # with another source dataset (its model exists since the v2 suite)?
+    looks(CORE, 'love2pd')
+    pair(CORE, 'love2pd', 'dtst')
+    run(CORE, 'vh2pd_irrg', 'dtst', 'tta')           # is it more than an ensemble of views?
+    source(CORE, 'pd2vh_irrg')                       # does it work in the opposite direction?
+    looks(CORE, 'pd2vh_irrg')
+    pair(CORE, 'pd2vh_irrg', 'dtst')
+    pair(CORE, 'vh2pd_rgb', 'stable_st')             # on another host?
+    for arm, b in WITHOUT.values():                  # which operator carries the gain?
+        run(CORE, b, 'dtst', arm)
+
+    # On hold: the rest of the suite
     for b in ('vh2pd_rgb', 'vh2pd_irrg'):           # 1. does it work, and is it more than an ensemble of views?
         looks('1-decide', b)
     for b in ('vh2pd_rgb', 'vh2pd_irrg'):
@@ -102,7 +130,7 @@ def build():
                     run('10-seeds', b, host, arm, seed)
     for b in (*DIFFERENT, 'loveda_r2u'):             # 11. main table: SND (29000 updates per run)
         run('11-snd', b, 'snd')
-    return jobs
+    return list(jobs.values())
 
 
 PROBES = {  # name -> script and arguments, exactly as in the queue of 2026-12-22 (docs/PROBES_GENERALIZATION.md)
@@ -323,11 +351,13 @@ def main():
     ap.add_argument('--list', action='store_true')
     a = ap.parse_args()
     queue = Queue(*(p.resolve() for p in (a.data, a.runs, a.sources, a.probes)))
-    jobs = [j for j in build() if re.search(a.only, f'{j[0]} {j[1]}')]
+    jobs = [j for j in build() if (re.search(a.only, f'{j[0]} {j[1]}') if a.only else j[0] == CORE)]
     if a.list:
         for block, name, _ in jobs:
             running = queue.status(name) != 'finished' and (queue.claims / name.replace('/', '__')).exists()
             print(f"{'running' if running else queue.status(name):15s} {block:14s} {name}")
+        if not a.only:
+            print(f'({len(build()) - len(jobs)} more jobs are on hold: --list --only . shows them)')
         return
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     from scripts.collect_v3 import collect

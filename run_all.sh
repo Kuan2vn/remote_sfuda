@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# What run_alice.sbatch runs: the queue of docs/EXPERIMENTS_V3.md (code/scripts/queue_v3.py), most decisive runs first.
+# What run_alice.sbatch runs: the core of docs/EXPERIMENTS_V3.md, 15 training runs, most decisive first
+# (code/scripts/queue_v3.py). The rest of the suite is on hold.
 #   bash run_all.sh                                  on a GPU node, or: sbatch run_alice.sbatch
-#   V3_ONLY='vh2pd_rgb/dtst' bash run_all.sh         only the jobs whose "block name" matches this regular expression
-#   python code/scripts/queue_v3.py --list           every job and its state
+#   python code/scripts/queue_v3.py --list           the jobs of the core and their state
+#   V3_ONLY='love2vh/dtst' bash run_all.sh           instead of the core, every job (also on hold) whose "block name" matches
 # Finished work is skipped and interrupted runs resume. Submit it several times (a few minutes apart) to use several GPUs:
 # every job takes the next free run. results_v3.zip is refreshed after every job: send it.
 # It writes runs_v3/, results_v3/, results_v3.zip, probes_v2/, two small benchmark folders in data/rs_bench_v2/benchmarks/
@@ -27,6 +28,6 @@ python -c 'import torch; assert torch.cuda.is_available(), "no GPU visible"; tor
     echo "torch cannot use this GPU. On Pascal GPUs (P100) reinstall torch with: TORCH_CUDA=cu126 bash setup.sh" >&2; exit 3; }
 
 if [[ -n "$BENCHMARKS$JOBS$HOURS" || "${SEEDS:-1}" != 1 ]]; then
-    echo 'note: BENCHMARKS, JOBS, SEEDS and HOURS are ignored (they belong to run_suite_v2.sh); use V3_ONLY to select jobs'
+    echo 'note: BENCHMARKS, JOBS, SEEDS and HOURS are ignored (they belong to run_suite_v2.sh)'
 fi
 exec python -u code/scripts/queue_v3.py

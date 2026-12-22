@@ -1,8 +1,9 @@
 # Probes for generalising PIC-ST (inference only)
 
-> Update 2026-12-22: these probes are now block 3 (and the PD→VH ones part of block 4) of the v3 queue; see
-> [EXPERIMENTS_V3.md](EXPERIMENTS_V3.md) for how to run it. Finished probes are skipped. Their results come back in
-> `results_v3.zip` instead of `probes_v2.zip`. The commands, decision rules and estimator below are unchanged.
+> Update 2026-12-22: these probes are on hold. They are block 3 (the PD→VH ones part of block 4) of the v3 suite, of which only
+> the core runs now; see [EXPERIMENTS_V3.md](EXPERIMENTS_V3.md). `V3_ONLY='probe/' bash run_all.sh` would run them; finished
+> ones are skipped. Results that exist come back in `results_v3.zip` instead of `probes_v2.zip`. The commands, decision rules
+> and estimator below are unchanged.
 
 Fixed on 2026-12-21, before any probe was run. Every decision below follows mechanically from `PROBES.md`, which
 `code/scripts/summarize_probes.py` writes. The probes train nothing; labels are used only for scoring. The one model

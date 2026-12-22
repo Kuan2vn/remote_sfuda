@@ -16,11 +16,11 @@ bash setup.sh        # conda env "picst" (Python 3.11), requirements, ~12 GB dat
 
 ## 2. Run
 
-**The v3 suite (current).** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node. It works through the experiments of [docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md), most decisive first: main table, ablations, controls and seeds on seven benchmarks.
+**The v3 suite (current).** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node. It runs the core of [docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md), most decisive first: 15 training runs on four benchmarks that show whether PIC-ST works and which part of it carries the gain. The rest of the suite is on hold.
 
 - **More GPUs:** submit it several times, a few minutes apart (each job first updates the code); every job takes the next free run.
 - **Rerunning is safe:** finished runs are skipped, interrupted ones resume.
-- **What is left:** `python code/scripts/queue_v3.py --list`. Only a part: `V3_ONLY='vh2pd_rgb/dtst' bash run_all.sh`.
+- **What is left:** `python code/scripts/queue_v3.py --list`. A job that was submitted while the queue was longer keeps its old list: cancel it and submit again.
 - **Results:** send `results_v3.zip`, refreshed after every run. `results_v3/RESULTS_V3.md` holds the tables and the state of the rules fixed beforehand.
 - The rs_bench_v2 suite below is paused; run_all.sh and run_alice.sbatch do not start it.
 

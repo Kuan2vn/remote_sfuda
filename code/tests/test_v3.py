@@ -1,11 +1,14 @@
 """The v3 suite: looks from metadata, fusion, benchmarks with mapped labels, queue, tables."""
+import contextlib
 import copy
+import io
 import json
 import os
 import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import numpy as np
@@ -225,6 +228,36 @@ class QueueOrder(unittest.TestCase):
                     self.assertIsNotNone(resolve(meta(benchmark), arm), name)
         self.assertEqual({p for p in queue_v3.PROBES}, {n.split('/')[1] for _, n, _ in jobs if n.startswith('probe/')})
 
+    def test_core(self):
+        jobs = [(name, needs) for block, name, needs in queue_v3.build() if block == queue_v3.CORE]
+        runs = {name.removesuffix('/seed1') for name, _ in jobs if name.count('/') == 3}
+        controls = {'vh2pd_irrg/dtst/tta', 'vh2pd_irrg/dtst/bands_season', 'vh2pd_irrg/dtst/gsd_bands', 'vh2pd_rgb/dtst/gsd_season',
+                    'vh2pd_rgb/stable_st/host', 'vh2pd_rgb/stable_st/picst'}
+        self.assertEqual(runs, controls | {f'{b}/dtst/{a}' for b in ('vh2pd_rgb', 'vh2pd_irrg', 'love2pd', 'pd2vh_irrg')
+                                           for a in ('host', 'picst')})
+        self.assertEqual({name for name, _ in jobs if name.count('/') != 3},
+                         {'source/loveda_r2u', 'source/pd2vh_irrg'} | {f'looks/{r[:-10]}' for r in runs if r.endswith('/dtst/host')})
+        self.assertTrue({needs for _, needs in jobs} <= {None, 'vh2pd', 'loveda_r2u', 'pd2vh_irrg'})
+        self.assertEqual([b for b, _, _ in queue_v3.build()[:len(jobs)]], [queue_v3.CORE] * len(jobs))
+        for operator, (arm, benchmark) in queue_v3.WITHOUT.items():  # one look is recorded, the other lacks only this operator
+            full, less = (resolve(meta(benchmark), a)['looks'] for a in ('picst', arm))
+            key = dict(gsd='scale', bands='planes', season='season')[operator]
+            self.assertEqual(less, [full[0], dict(full[1], **{key: full[0][key]})])
+
+    def test_only_the_core_runs_unless_asked(self):
+        def listed(*arguments, only=''):
+            out = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), \
+                    unittest.mock.patch.dict(os.environ, V3_ONLY=only), \
+                    unittest.mock.patch.object(sys, 'argv', ['queue_v3.py', '--list', '--runs', tmp, *arguments]):
+                queue_v3.main()
+            return [line.split()[1:] for line in out.getvalue().splitlines() if not line.startswith('(')]
+        jobs = [[block, name] for block, name, _ in queue_v3.build()]
+        self.assertEqual(listed(), [j for j in jobs if j[0] == queue_v3.CORE])
+        self.assertEqual(listed('--only', '.'), jobs)
+        self.assertEqual({j[1] for j in listed(only='love2vh/dtst/(host|picst)/seed1')},
+                         {'love2vh/dtst/host/seed1', 'love2vh/dtst/picst/seed1'})
+
     def test_rules_can_be_decided_by_the_queue(self):
         names = {name for _, name, _ in queue_v3.build()}
         for b, operators in collect_v3.OPERATORS.items():
@@ -314,47 +347,76 @@ class Tables(unittest.TestCase):
         low, high, n, total = collect_v3.paired_interval(tiles, better, CONFIG['isprs']['classes'], None)
         self.assertTrue(0 < low < high and n == total == 14)
 
-    def _suite(self, runs, score):
-        """RESULT.json of every run in the queue with the score score(benchmark, host, arm, seed)."""
-        for _, name, _ in queue_v3.build():
-            if name.split('/')[0] in ('source', 'looks', 'probe'):
+    def _suite(self, runs, score, only_core=False):
+        """RESULT.json of every run in the queue with the score score(benchmark, host, arm, seed); a pair of scores: with and
+        without clutter."""
+        for block, name, _ in queue_v3.build():
+            if name.split('/')[0] in ('source', 'looks', 'probe') or (only_core and block != queue_v3.CORE):
                 continue
             benchmark, host, arm, seed = name.split('/')
             classes = meta(benchmark)['classes']
             point = lambda i, s: dict(iteration=i, dev_miou=s, dev_score=s, test_miou=s, test_miou5=s, test_score=s,
                                       test_iou=dict.fromkeys(classes, s))
             value, folder = score(benchmark, host, arm, int(seed[4:])), runs / name
+            value, plain = value if isinstance(value, tuple) else (value, value)
             (folder / 'final').mkdir(parents=True)
             tiles = {str(t): (np.eye(len(classes), dtype=int) * int(10 * value) + 9 + t).tolist() for t in range(5)}
             (folder / 'final' / 'looks.json').write_text(json.dumps(dict(classes=classes, report_classes=None, splits=dict(
-                target_eval=dict(recorded=dict(tiles=tiles))))))
+                target_dev=dict(recorded=dict(miou5=plain / 100)), target_eval=dict(recorded=dict(tiles=tiles))))))
             (folder / 'RUN_STATE.json').write_text(json.dumps(dict(status='finished')))
             (folder / 'RESULT.json').write_text(json.dumps(dict(
                 benchmark=benchmark, host=host, arm=arm, seed=int(seed[4:]), classes=classes, report_classes=None,
                 endpoint=point(9000, value), curve=[point(0, 40.), point(9000, value)])))
 
+    GAIN = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2)
+
+    def _collect(self, root, score, **options):
+        self._suite(root / 'runs_v3', score, **options)
+        out = collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3')
+        text = (out / 'RESULTS_V3.md').read_text(encoding='utf-8')
+        self.assertNotIn('nan', text)
+        self.assertTrue((root / 'results_v3.zip').is_file())
+        self.assertEqual([p.name for p in root.glob('.results_v3-*')], [])
+        return out, {k: v[0] for k, v in json.loads((out / 'results.json').read_text())['rules'].items()}, text
+
     def test_verdicts_and_files(self):
-        gain = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2)
+        gain = self.GAIN
         cases = dict(good=lambda b, h, a, s: 50 + gain.get(a, 4) + .1 * s,
                      late=lambda b, h, a, s: 50 + (gain.get(a, 4) if s == 1 else 0),  # seeds 2 and 3 cannot change a rule
                      flat=lambda b, h, a, s: 50 + .1 * s)
         for case, score in cases.items():
             with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                self._suite(root / 'runs_v3', score)
-                out = collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3')
-                rules = json.loads((out / 'results.json').read_text())['rules']
-                states = {k: v[0] for k, v in rules.items()}
-                self.assertTrue((root / 'results_v3.zip').is_file())
-                self.assertEqual([p.name for p in root.glob('.results_v3-*')], [])
-                self.assertEqual(collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3'), out)
-                text = (out / 'RESULTS_V3.md').read_text(encoding='utf-8')
-                self.assertNotIn('nan', text)
+                out, states, text = self._collect(Path(tmp), score)
+                self.assertEqual({k[:2] for k in states}, {'K1', 'K2', 'K3', 'R1', 'R2', 'R3', 'R4'})
                 if case != 'flat':
                     self.assertEqual(set(states.values()), {'PASS'}, states)
                     self.assertIn('55.2 ± 0.1 (3)' if case == 'good' else '| VH→PD RGB, DT-ST | +5.0 |', text)
                 else:
-                    self.assertEqual({k[:3] for k, v in states.items() if v == 'FAIL'}, {'R1 ', 'R2a', 'R2b', 'R3 '}, states)
+                    self.assertEqual({k[:3] for k, v in states.items() if v == 'FAIL'},
+                                     {'K1 ', 'K2 ', 'K3 ', 'R1 ', 'R2a', 'R2b', 'R3 '}, states)
+                root = Path(tmp)  # a second call replaces the first
+                self.assertEqual(collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3'), out)
+
+    def test_core_alone(self):
+        gain = self.GAIN
+        cases = dict(good=lambda b, h, a, s: 50 + gain[a],
+                     one_host_only=lambda b, h, a, s: 50 + (gain[a] if h == 'dtst' else -.5 * (a == 'picst')),
+                     only_large_gaps=lambda b, h, a, s: 50 + gain[a] * (3 if b == 'love2pd' else .1),
+                     clutter=lambda b, h, a, s: (50 + gain[a], 50 + (gain[a] if a != 'gsd_season' else 5)))
+        failed = dict(good=set(), one_host_only={'K1 it works (test)'},
+                      only_large_gaps={'K1 it works (test)', 'K2 more than an ensemble of views (test)'} |
+                      {f'K3 the operator "{o}" is needed (dev)' for o in queue_v3.WITHOUT},
+                      clutter={'K3 the operator "bands" is needed (dev)'})  # both readings of the dev split have to agree
+        for case, score in cases.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                _, states, text = self._collect(Path(tmp), score, only_core=True)
+                self.assertEqual(len(states), 5, 'the rules of the whole suite stay out of the core')
+                self.assertEqual({k for k, v in states.items() if v != 'PASS'}, failed[case], case)
+                self.assertTrue(all(v in ('PASS', 'FAIL') for v in states.values()), states)
+                self.assertNotIn('S3T-SFDA', text)     # nothing has run in these rows and columns
+                self.assertNotIn('LoveDA R→U', text)
+                self.assertIn('| gsd_season (PIC-ST without bands) |', text)
+                self.assertIn('Jobs of the core: 14 finished, 6 open.', text)
 
     def test_empty_suite(self):
         with tempfile.TemporaryDirectory() as tmp:

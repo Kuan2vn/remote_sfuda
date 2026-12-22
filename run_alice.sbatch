@@ -1,5 +1,5 @@
 #!/bin/bash
-# ALICE3: runs run_all.sh on one P100, i.e. the queue of docs/EXPERIMENTS_V3.md; the rs_bench_v2 suite
+# ALICE3: runs run_all.sh on one P100, i.e. the core of docs/EXPERIMENTS_V3.md (15 training runs); the rs_bench_v2 suite
 # (run_suite_v2.sh) is paused.
 # Usage, from the repository folder:
 #   sbatch run_alice.sbatch
@@ -21,7 +21,7 @@
 
 # ---------- edit here ----------
 # BENCHMARKS, JOBS and SEEDS apply only to the paused suite (run_suite_v2.sh); run_all.sh ignores them.
-# To run only a part of the queue: export V3_ONLY='vh2pd_rgb/dtst'  (a regular expression on "block name").
+# To run other jobs than the core: export V3_ONLY='love2vh/dtst'  (a regular expression on "block name").
 BENCHMARKS=${BENCHMARKS:-"vh2pd_irrg vh2pd_rgb pd2vh_irrg pdrgb2vh loveda_r2u"}   # run in this order
 JOBS=${JOBS:-""}     # empty = every method (see run_suite_v2.sh); e.g. "dtst picst stable_st"
 SEEDS=${SEEDS:-1}
