@@ -21,14 +21,14 @@ import numpy as np
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
-from scripts.queue_v3 import CORE, DIFFERENT, ENSEMBLE, HOSTS, RIVALS, WITHOUT, build  # noqa: E402
+from scripts.queue_v3 import CANDIDATES, CORE, DIFFERENT, ENSEMBLE, HOSTS, READER, RIVALS, WITHOUT, build  # noqa: E402
 
 BENCHMARKS = (*DIFFERENT, 'loveda_r2u')
 TITLE = dict(vh2pd_rgb='VH→PD RGB', vh2pd_irrg='VH→PD IRRG', pd2vh_irrg='PD→VH IRRG', pdrgb2vh='PD RGB→VH',
              love2pd='LoveDA→PD', love2vh='LoveDA→VH', loveda_r2u='LoveDA R→U', dtst='DT-ST', s3t='S3T-SFDA',
              stable_st='Stable-ST', prosfda='ProSFDA', stcgn='St-CGN', snd='SND')
 ARM_ROWS = ('host', 'picst', 'gsd', 'bands', 'season', 'gsd_bands', 'gsd_season', 'bands_season', 'restored_only', 'aligned',
-            'source_reader', 'season_both', 'season_native', 'visible_kept', 'tta', 'reversed', 'picst_v2')
+            'source_reader', 'decay', 'season_both', 'season_native', 'visible_kept', 'tta', 'reversed', 'picst_v2')
 ARM_TITLE = {arm: f'{arm} (PIC-ST without {o})' for o, (arm, _) in WITHOUT.items()}
 OPERATORS = dict(vh2pd_rgb=('gsd', 'bands', 'season'), vh2pd_irrg=('gsd', 'bands', 'season'),
                  pd2vh_irrg=('gsd', 'bands', 'season'), love2pd=('gsd', 'season'), love2vh=('gsd', 'bands'))
@@ -83,6 +83,14 @@ class Results:
         both = sorted(set(a) & set(b) & set(seeds))
         return float(np.mean([b[s] - a[s] for s in both])) if both else None
 
+    def fused_host(self, benchmark):
+        """Test score of the final DT-ST model when both looks are fused at test time, without any PIC-ST training."""
+        r = self.runs.get((benchmark, 'dtst', 'host', 1))
+        looks = json.loads((r['folder'] / 'final' / 'looks.json').read_text(encoding='utf-8')) if r else {}
+        t = looks.get('splits', {}).get('target_eval', {}).get('picst')
+        return None if t is None else float(score_of(sum(np.array(m) for m in t['tiles'].values()), looks['classes'],
+                                                     looks['report_classes']))
+
     def source_only(self, benchmark):
         for (b, h, a, s), r in self.runs.items():
             if b == benchmark and h in HOSTS and a == 'host' and r['curve'][0]['iteration'] == 0:
@@ -133,8 +141,8 @@ def main_effects(results, key='test_score', host='dtst'):
 
 
 def verdicts(results):
-    """The rules of docs/EXPERIMENTS_V3.md: {rule: (state, evidence)}. K1-K4 belong to the core, R1-R4 to the whole suite and
-    are left out until one of its other runs has finished. Claims read the test split, decisions about the method the dev
+    """The rules of docs/EXPERIMENTS_V3.md: {rule: (state, evidence)}. K1-K4 belong to the core, U1-U2 to the runs after it and
+    R1-R4 to the whole suite; the last two are left out until one of their runs has finished. Claims read the test split, decisions about the method the dev
     split, with and without the clutter class (evidence: first / second number)."""
     R, out = RULES, {}
 
@@ -174,7 +182,23 @@ def verdicts(results):
         rule(f'K4 {arm} is not better than two looks (dev)', len(have), len(where),
              bool(have) and min(map(min, have.values())) >= R['use_margin'],
              f'PIC-ST - {arm}: ' + ', '.join(f'{TITLE[b]} {both(g)}' for b, g in have.items()))
-    if not {'/'.join((*k[:3], f'seed{k[3]}')) for k in results.runs} - core:
+    finished = {'/'.join((*k[:3], f'seed{k[3]}')) for k in results.runs}
+    after = {name for block, name, _ in build() if block == READER}
+    if finished & after:
+        for i, (arm, cells) in enumerate(CANDIDATES.items(), 1):
+            passes, evidence = [], []
+            for b, h in cells:
+                gains = [results.gain(b, h, arm, key=key, seeds=(1,)) for key in ('test_score', *DEV)]
+                fused = results.fused_host(b) if h == 'dtst' else None  # the core fuses looks at test time for DT-ST only
+                if None in gains or (h == 'dtst' and fused is None):
+                    continue
+                over = None if fused is None else results.scores(b, h, arm)[1] - fused
+                passes.append(min(gains) > 0 and (over is None or over > 0))
+                evidence.append(f'{TITLE[b]}, {TITLE[h]}: test {gains[0]:+.2f}, dev {both(gains[1:])}' +
+                                ('' if over is None else f', over fused looks {over:+.2f}'))
+            rule(f'U{i} {arm} is a better use of the restored look (test and dev)', len(passes), len(cells), all(passes),
+                 f'{arm} - host: ' + '; '.join(evidence))
+    if not finished - core - after:
         return out
 
     works('R1 it works (test)', list(product(DIFFERENT, HOSTS)), R['works_positive'])
@@ -255,6 +279,12 @@ def report(results, status):
                              [[o] + [signed(effects.get(b, {}).get(o)) if o in OPERATORS[b] else 'same' for b in used]
                               for o in ('gsd', 'bands', 'season')])
 
+    rows = [[f'{TITLE[b]}, {TITLE[h]}'] + [cell(results.scores(b, h, a)) for a in ('host', 'picst', *CANDIDATES)] +
+            ['·' if h != 'dtst' or (v := results.fused_host(b)) is None else f'{v:.1f}'] for b, h in CANDIDATES['source_reader']]
+    lines += ['Who reads the restored look, and for how long (test score)? "Fused at test": the host, trained without PIC-ST, with both '
+              'looks fused at test time.', '']
+    lines += compact(['Benchmark, host', 'host', 'picst', *CANDIDATES, 'fused at test'], rows)
+
     lines += ['## 4. Quality of the first teacher labels (frozen source model, test split): gain over the recorded look', '']
     names = [b for b in DIFFERENT if b in results.looks]
     if names:
@@ -265,7 +295,7 @@ def report(results, status):
                                                          looks['report_classes']))
         rows = [['recorded (score)'] + [f"{label_score(b, 'recorded'):.1f}" for b in names]]
         for a in ARM_ROWS[1:]:
-            if a not in ('aligned', 'source_reader', 'picst_v2'):  # not a different first label, or not a look
+            if a not in ('aligned', 'source_reader', 'decay', 'picst_v2'):  # not a different first label, or not a look
                 rows.append([ARM_TITLE.get(a, a)] + [signed(None if label_score(b, a) is None else label_score(b, a) -
                                                             label_score(b, 'recorded')) for b in names])
         rows.append(['season shift d'] + [f"{results.looks[b]['season_shift']:.2f}" for b in names])
@@ -306,7 +336,7 @@ def report(results, status):
         lines += table(['Run'] + [f'{i}k' for i in range(max(map(len, rows)) - 1)], [r + ['·'] * (max(map(len, rows)) - len(r)) for r in rows])
     lines += ['## 8. Queue', '']
     lines += [f"{title}: {', '.join(f'{v} {k}' for k, v in sorted(status[part].items())) or 'none finished'}." for title, part in
-              (('Jobs of the core', 'core'), ('Other jobs of the suite', 'rest'))] + ['']
+              (('Jobs of the core', 'core'), ('Jobs that follow the core', 'reader'), ('Other jobs of the suite', 'rest'))] + ['']
     if status['failed']:
         lines += ['Failed (resumed by the next submission): ' + ', '.join(status['failed']) + '.', '']
     return '\n'.join(lines)
@@ -318,7 +348,8 @@ def collect(runs, data, probes, output):
     blocks = {name: block for block, name, _ in build()}
     states = {name: queue.status(name) for name in blocks}
     status = dict(core=Counter(s for n, s in states.items() if blocks[n] == CORE),
-                  rest=Counter(s for n, s in states.items() if blocks[n] != CORE and s != 'open'),
+                  reader=Counter(s for n, s in states.items() if blocks[n] == READER),
+                  rest=Counter(s for n, s in states.items() if blocks[n] not in (CORE, READER) and s != 'open'),
                   failed=[n for n, s in states.items() if s == 'failed'])
     building = output.with_name(f'.{output.name}-{uuid.uuid4().hex}')
     building.mkdir(parents=True)

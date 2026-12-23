@@ -173,6 +173,30 @@ class Looks(unittest.TestCase):
         b.load_state_dict(copy.deepcopy(a.state_dict()))
         self.assertEqual((b.delta, b.last_update, len(b.drops), b.drops.maxlen), (2., 150, 2, 20))
 
+    def test_decay(self):
+        from scripts.run_v3 import ENDPOINT
+        settings, full = (resolve(meta('vh2pd_irrg'), a) for a in ('decay', 'picst'))
+        self.assertEqual(({k: v for k, v in settings.items() if k not in ('fade', 'arm')}, settings['fade']),
+                         ({k: v for k, v in full.items() if k != 'arm'}, ENDPOINT))
+        self.assertNotIn('fade', full)
+        teacher, both = LookTeacher(settings), LookTeacher(full)
+        fuse = lambda t: t.fuse(self.z, self.x, self.model, classify).softmax(1)
+        own = self.z.softmax(1)
+        for step, share in ((0, 1.), (4500, .5), (9000, 0.)):  # share of the fixed ½ : ½ correction that is left
+            teacher.step = step
+            self.assertTrue(torch.allclose(fuse(teacher), own + share * (fuse(both) - own), atol=1e-5), step)
+        teacher.update(self.x, self.model, classify, 3000)
+        resumed = LookTeacher(settings)
+        resumed.load_state_dict(copy.deepcopy(teacher.state_dict()))
+        self.assertAlmostEqual(resumed.weights()[1], 1 / 3)
+        with self.assertRaises(ValueError):
+            validate(dict(settings, fade=0))
+
+    def test_source_reader_never_shows_the_restored_look_to_the_teacher(self):
+        source, teacher = Pointwise(), Pointwise()
+        LookTeacher(resolve(meta('vh2pd_irrg'), 'source_reader'), (source, classify)).fuse(self.z, self.x, teacher, classify)
+        self.assertEqual((teacher.seen, [s[-1] for s in source.seen]), ([], [36]))
+
 
 class CrossDataset(unittest.TestCase):
     def test_target_labels_are_mapped_and_source_labels_are_not(self):
@@ -255,7 +279,14 @@ class QueueOrder(unittest.TestCase):
                 full, less = (resolve(meta(benchmark), a)['looks'] for a in ('picst', arm))
                 self.assertEqual(less, [full[0], dict(full[1], **{key: full[0][key]})])
 
-    def test_only_the_core_runs_unless_asked(self):
+    def test_runs_after_the_core(self):
+        jobs = queue_v3.selected()
+        self.assertEqual([n.removesuffix('/seed1') for _, n, _ in jobs],
+                         ['source/pd2vh_irrg', 'pd2vh_irrg/dtst/source_reader', 'vh2pd_rgb/stable_st/source_reader',
+                          'vh2pd_rgb/dtst/source_reader', 'vh2pd_irrg/dtst/decay', 'pd2vh_irrg/dtst/decay'])
+        self.assertTrue({needs for _, _, needs in jobs} <= {None, 'vh2pd', 'pd2vh_irrg'})
+
+    def test_only_the_new_runs_unless_asked(self):
         def listed(*arguments, only=''):
             out = io.StringIO()
             with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), \
@@ -264,7 +295,7 @@ class QueueOrder(unittest.TestCase):
                 queue_v3.main()
             return [line.split()[1:] for line in out.getvalue().splitlines() if not line.startswith('(')]
         jobs = [[block, name] for block, name, _ in queue_v3.build()]
-        self.assertEqual(listed(), [j for j in jobs if j[0] == queue_v3.CORE])
+        self.assertEqual(listed(), [['core', 'source/pd2vh_irrg']] + [j for j in jobs if j[0] == queue_v3.READER])
         self.assertEqual(listed('--only', '.'), jobs)
         self.assertEqual({j[1] for j in listed(only='love2vh/dtst/(host|picst)/seed1')},
                          {'love2vh/dtst/host/seed1', 'love2vh/dtst/picst/seed1'})
@@ -358,11 +389,11 @@ class Tables(unittest.TestCase):
         low, high, n, total = collect_v3.paired_interval(tiles, better, CONFIG['isprs']['classes'], None)
         self.assertTrue(0 < low < high and n == total == 14)
 
-    def _suite(self, runs, score, only_core=False):
+    def _suite(self, runs, score, only=None):
         """RESULT.json of every run in the queue with the score score(benchmark, host, arm, seed); a pair of scores: with and
         without clutter."""
         for block, name, _ in queue_v3.build():
-            if name.split('/')[0] in ('source', 'looks', 'probe') or (only_core and block != queue_v3.CORE):
+            if name.split('/')[0] in ('source', 'looks', 'probe') or (only and block not in only):
                 continue
             benchmark, host, arm, seed = name.split('/')
             classes = meta(benchmark)['classes']
@@ -373,14 +404,14 @@ class Tables(unittest.TestCase):
             (folder / 'final').mkdir(parents=True)
             tiles = {str(t): (np.eye(len(classes), dtype=int) * int(10 * value) + 9 + t).tolist() for t in range(5)}
             (folder / 'final' / 'looks.json').write_text(json.dumps(dict(classes=classes, report_classes=None, splits=dict(
-                target_dev=dict(recorded=dict(miou5=plain / 100)), target_eval=dict(recorded=dict(tiles=tiles))))))
+                target_dev=dict(recorded=dict(miou5=plain / 100)), target_eval=dict(recorded=dict(tiles=tiles), picst=dict(tiles={k: np.ones_like(v).tolist() for k, v in tiles.items()}))))))
             (folder / 'RUN_STATE.json').write_text(json.dumps(dict(status='finished')))
             (folder / 'RESULT.json').write_text(json.dumps(dict(
                 benchmark=benchmark, host=host, arm=arm, seed=int(seed[4:]), classes=classes, report_classes=None,
                 endpoint=point(9000, value), curve=[point(0, 40.), point(9000, value)])))
 
     GAIN = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2,
-                aligned=4, restored_only=4, source_reader=4)
+                aligned=4, restored_only=4, source_reader=4, decay=4)
 
     def _collect(self, root, score, **options):
         self._suite(root / 'runs_v3', score, **options)
@@ -399,13 +430,13 @@ class Tables(unittest.TestCase):
         for case, score in cases.items():
             with tempfile.TemporaryDirectory() as tmp:
                 out, states, text = self._collect(Path(tmp), score)
-                self.assertEqual({k[:2] for k in states}, {'K1', 'K2', 'K3', 'K4', 'R1', 'R2', 'R3', 'R4'})
+                self.assertEqual({k[:2] for k in states}, {'K1', 'K2', 'K3', 'K4', 'U1', 'U2', 'R1', 'R2', 'R3', 'R4'})
                 if case != 'flat':
                     self.assertEqual(set(states.values()), {'PASS'}, states)
                     self.assertIn('55.2 ± 0.1 (3)' if case == 'good' else '| VH→PD RGB, DT-ST | +5.0 |', text)
                 else:
                     self.assertEqual({k[:3] for k, v in states.items() if v == 'FAIL'},
-                                     {'K1 ', 'K2 ', 'K3 ', 'R1 ', 'R2a', 'R2b', 'R3 '}, states)
+                                     {'K1 ', 'K2 ', 'K3 ', 'U1 ', 'U2 ', 'R1 ', 'R2a', 'R2b', 'R3 '}, states)
                 root = Path(tmp)  # a second call replaces the first
                 self.assertEqual(collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3'), out)
 
@@ -425,7 +456,7 @@ class Tables(unittest.TestCase):
                       clutter={'K3 the operator "bands" is needed (dev)'})  # both readings of the dev split have to agree
         for case, score in cases.items():
             with tempfile.TemporaryDirectory() as tmp:
-                _, states, text = self._collect(Path(tmp), score, only_core=True)
+                _, states, text = self._collect(Path(tmp), score, only=[queue_v3.CORE])
                 self.assertEqual(len(states), 8, 'the rules of the whole suite stay out of the core')
                 self.assertEqual({k for k, v in states.items() if v != 'PASS'}, failed[case], case)
                 self.assertTrue(all(v in ('PASS', 'FAIL') for v in states.values()), states)
@@ -433,6 +464,35 @@ class Tables(unittest.TestCase):
                 self.assertNotIn('LoveDA R→U', text)
                 self.assertIn('| gsd_season (PIC-ST without bands) |', text)
                 self.assertIn('Jobs of the core: 21 finished, 6 open.', text)
+
+    def test_after_the_core(self):
+        gain = self.GAIN
+        cases = dict(good=lambda b, h, a, s: 50 + gain[a],
+                     weak_source=lambda b, h, a, s: 50 + (-1 if (b, a) == ('pd2vh_irrg', 'source_reader') else gain[a]),
+                     strong_host=lambda b, h, a, s: 50 + (-1 if (h, a) == ('stable_st', 'source_reader') else gain[a]),
+                     clutter=lambda b, h, a, s: (50 + gain[a], 50 + (gain[a] if a != 'decay' else -1)))
+        failed = dict(good='', weak_source='U1', strong_host='U1', clutter='U2')
+        for case, score in cases.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                _, states, text = self._collect(Path(tmp), score, only=[queue_v3.CORE, queue_v3.READER])
+                self.assertEqual({k[:2]: v for k, v in states.items() if k[0] == 'U'},
+                                 {u: 'FAIL' if u == failed[case] else 'PASS' for u in ('U1', 'U2')}, case)
+                self.assertEqual(len(states), 10)
+                self.assertIn('Jobs that follow the core: 5 finished.', text)
+        with tempfile.TemporaryDirectory() as tmp:  # without the core there is nothing to compare with
+            _, states, _ = self._collect(Path(tmp), cases['good'], only=[queue_v3.READER])
+            self.assertEqual({v for k, v in states.items() if k[0] == 'U'}, {'open: 0 of 4 comparisons in', 'open: 0 of 2 comparisons in'})
+
+    def test_fused_looks_at_test_time_are_a_bar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._suite(root, lambda b, h, a, s: 50 + self.GAIN[a], only=[queue_v3.CORE, queue_v3.READER])
+            path = root / 'pd2vh_irrg/dtst/host/seed1/final/looks.json'
+            looks = json.loads(path.read_text())
+            looks['splits']['target_eval']['picst']['tiles'] = {'0': (np.eye(6, dtype=int) * 10 ** 6).tolist()}
+            path.write_text(json.dumps(looks))
+            states = {k[:2]: v for k, (v, _) in collect_v3.verdicts(collect_v3.Results(root)).items()}
+            self.assertEqual((states['U1'], states['U2']), ('FAIL', 'FAIL'))
 
     def test_empty_suite(self):
         with tempfile.TemporaryDirectory() as tmp:

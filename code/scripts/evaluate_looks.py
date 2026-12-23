@@ -112,7 +112,7 @@ def main():
     a = ap.parse_args()
     benchmark.set_root(a.data_root)
     meta, began = json.loads((a.data_root / 'metadata.json').read_text(encoding='utf-8')), time.time()
-    names = [n for n in ARMS if n not in ('source_reader', 'aligned')] if a.arms == ['all'] else a.arms
+    names = [n for n in ARMS if n not in ('source_reader', 'aligned', 'decay')] if a.arms == ['all'] else a.arms
     arms = {n: s for n in names if (s := resolve(meta, n)) is not None}
     align = json.loads(a.align.read_text(encoding='utf-8')) if a.align else None
     if align and arms:

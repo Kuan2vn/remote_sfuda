@@ -32,6 +32,7 @@ from scripts.dtst_phenology import _margin, _normalised, _pixels, leaf_off
 ACQUISITION = Path(__file__).resolve().parents[1] / 'configs' / 'acquisition.json'
 VEGETATION = {6: (3, [0, 2, 5]), 7: (5, [0, 4, 6])}  # classes -> (vegetation class, its ground classes), as picst_gate.py
 ESTIMATOR = dict(texture=0.5, update_every=50, buffer=20, warm_start_batches=20)
+FADE = 9000  # updates of a run (run_v3.ENDPOINT): the arm 'decay' brings the weight of the restored look to 0 at its end
 MAX_SCALE = 2.6  # larger enlargements cannot be read during training
 _ALL = dict(gsd=True, bands=True, season=True)
 ARMS = {
@@ -47,6 +48,7 @@ ARMS = {
     'restored_only': dict(_ALL, use='only'),          # the teacher never reads the recorded image
     'aligned':       dict(gsd=True, bands=True, use='input'),  # the usual input alignment: student and test read it too
     'source_reader': dict(_ALL, reader='source'),     # the frozen source model reads the restored look
+    'decay':         dict(_ALL, fade=True),           # the teacher reads it with a weight that falls linearly from 1/2 to 0
     'season_both':   dict(_ALL, season_both=True),    # the season shift on both looks
     'season_native': dict(season=True, use='only'),   # the season shift alone, at full strength (the earlier PIC-ST C0)
     'visible_kept':  dict(_ALL, visible_kept=True),   # only the NIR plane is rebuilt, the visible planes stay as recorded
@@ -107,7 +109,8 @@ def _settings(meta, arm, table):
             align, looks = dict(scale=look['scale'], planes=look['planes']), [recorded]
     vegetation, ground = VEGETATION[len(meta['classes'])]
     return dict(looks=looks, reader=spec.get('reader', 'teacher'), align=align, bands=p['bands'],
-                vegetation=vegetation, ground=list(ground), estimator=dict(ESTIMATOR))
+                vegetation=vegetation, ground=list(ground), estimator=dict(ESTIMATOR),
+                **(dict(fade=FADE) if spec.get('fade') else {}))  # absent in the other arms: their settings stay as they were
 
 
 def resolve(meta, arm, table=None):
@@ -123,7 +126,7 @@ def resolve(meta, arm, table=None):
 
 
 def validate(s):
-    if set(s) != {'arm', 'looks', 'reader', 'align', 'bands', 'vegetation', 'ground', 'estimator'}:
+    if set(s) - {'fade'} != {'arm', 'looks', 'reader', 'align', 'bands', 'vegetation', 'ground', 'estimator'}:
         raise ValueError('Restoration settings have missing or unknown keys')
     planes = {*s['bands'], 'NIR*'}
     if s['reader'] not in ('teacher', 'source') or not s['looks'] or len(s['bands']) != 3:
@@ -136,6 +139,8 @@ def validate(s):
     if s['align'] is not None and (set(s['align']) != {'scale', 'planes'} or not 0.05 <= s['align']['scale'] <= 1 or
                                    not set(s['align']['planes']) <= planes or s['reader'] != 'teacher'):
         raise ValueError('Invalid input alignment')
+    if 'fade' in s and (type(s['fade']) is not int or s['fade'] <= 0 or len(s['looks']) != 2):
+        raise ValueError('Invalid schedule')
     if s['vegetation'] in s['ground'] or set(s['estimator']) != set(ESTIMATOR):
         raise ValueError('Invalid season settings')
     return s
@@ -179,16 +184,16 @@ def read(images, look, bands, encoder, classifier):
     return torch.cat(out)
 
 
-def combine(logits, looks, vegetation, delta):
-    """Mean probability over the looks; logits: one tensor per look."""
+def combine(logits, looks, vegetation, delta, weights=None):
+    """Mean probability over the looks (weights: one per look, sum 1; None: equal); logits: one tensor per look."""
     total = 0
-    for z, look in zip(logits, looks, strict=True):
+    for i, (z, look) in enumerate(zip(logits, looks, strict=True)):
         z = z.float()
         if look['season']:
             z = z.clone()
             z[:, vegetation] += look['season'] * delta
-        total = total + z.softmax(1)
-    return total / len(looks)
+        total = total + (z.softmax(1) if weights is None else weights[i] * z.softmax(1))
+    return total / len(looks) if weights is None else total
 
 
 @torch.no_grad()
@@ -218,7 +223,7 @@ class LookTeacher:
         self.source = source
         self.seasonal = any(look['season'] for look in settings['looks'])
         self.drops = deque(maxlen=settings['estimator']['buffer'])
-        self.delta, self.last_update, self._stats = 0.0, None, {}
+        self.delta, self.last_update, self.step, self._stats = 0.0, None, 0, {}
 
     def attach(self, encoder):
         """Input alignment: every image this encoder (and its copies) reads is restored first."""
@@ -243,7 +248,15 @@ class LookTeacher:
             for images in batches:
                 self._estimate(images, encoder, classifier)
 
+    def weights(self):
+        """Weight of the recorded and of the restored look; None: equal, all through the run."""
+        if 'fade' not in self.s:
+            return None
+        restored = .5 * max(0., 1 - self.step / self.s['fade'])
+        return 1 - restored, restored
+
     def update(self, images, encoder, classifier, iteration):
+        self.step = iteration
         due = self.last_update is None or iteration - self.last_update >= self.s['estimator']['update_every']
         if self.seasonal and due:
             self._estimate(images, encoder, classifier)
@@ -255,7 +268,7 @@ class LookTeacher:
         reader = self.source or (encoder, classifier)
         z = [logits if is_recorded(look, self.s['bands']) else read(images, look, self.s['bands'], *reader)
              for look in self.s['looks']]
-        mean = combine(z, self.s['looks'], self.s['vegetation'], self.delta)
+        mean = combine(z, self.s['looks'], self.s['vegetation'], self.delta, self.weights())
         if track:
             v, native = self.s['vegetation'], logits.float().softmax(1)
             a, b = native.argmax(1), mean.argmax(1)
@@ -266,12 +279,13 @@ class LookTeacher:
 
     @property
     def last_record(self):
-        return dict({k: float(v) for k, v in self._stats.items()}, look_season_shift=self.delta)
+        return dict({k: float(v) for k, v in self._stats.items()}, look_season_shift=self.delta,
+                    **({} if self.weights() is None else dict(look_restored_weight=self.weights()[1])))
 
     def state_dict(self):
-        return dict(drops=list(self.drops), delta=self.delta, last_update=self.last_update)
+        return dict(drops=list(self.drops), delta=self.delta, last_update=self.last_update, step=self.step)
 
     def load_state_dict(self, state):
         self.drops.clear()
         self.drops.extend(state['drops'])
-        self.delta, self.last_update = state['delta'], state['last_update']
+        self.delta, self.last_update, self.step = state['delta'], state['last_update'], state.get('step', 0)

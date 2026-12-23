@@ -1,9 +1,9 @@
-"""The queue behind run_all.sh: the core of docs/EXPERIMENTS_V3.md, 22 training runs that settle the method, most decisive
-first. The rest of the suite is on hold and runs only if it is asked for.
+"""The queue behind run_all.sh: the 5 training runs of docs/EXPERIMENTS_V3.md, section 5, that follow the core and decide how
+the restored look is used. The core and the rest of the suite run only if they are asked for.
 
-  python code/scripts/queue_v3.py            work through the core on this GPU until nothing is left to do
-  python code/scripts/queue_v3.py --list     show its jobs and their state (with --only . also those on hold)
-  V3_ONLY='love2vh/dtst' bash run_all.sh     instead of the core, every job, on hold or not, whose "<block> <name>" matches
+  python code/scripts/queue_v3.py            work through these runs on this GPU until nothing is left to do
+  python code/scripts/queue_v3.py --list     show them and their state (with --only . all jobs of the suite)
+  V3_ONLY='love2vh/dtst' bash run_all.sh     instead of these, every job of the suite whose "<block> <name>" matches
                                              this regular expression
 
 Several SLURM jobs may work on the same folder: each takes the next free job. A job that was cut off (time limit, node
@@ -29,8 +29,13 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 
-CORE = 'core'  # the block that runs by default
+CORE, READER = 'core', 'reader'  # READER is the block that runs by default
 HOSTS = ('dtst', 's3t', 'stable_st')
+# The two candidates for the use of the restored look -> the pairs of benchmark and host that decide on them, most decisive
+# first. vh2pd_irrg/dtst/source_reader has run in the core.
+CANDIDATES = {
+    'source_reader': (('pd2vh_irrg', 'dtst'), ('vh2pd_rgb', 'stable_st'), ('vh2pd_rgb', 'dtst'), ('vh2pd_irrg', 'dtst')),
+    'decay': (('vh2pd_irrg', 'dtst'), ('pd2vh_irrg', 'dtst'))}
 DIFFERENT = ('vh2pd_rgb', 'vh2pd_irrg', 'pd2vh_irrg', 'love2pd', 'love2vh', 'pdrgb2vh')  # source and target differ
 SOURCE_TASK = {'vh2pd_rgb': 'vh2pd', 'vh2pd_irrg': 'vh2pd', 'love2pd': 'loveda_r2u', 'love2vh': 'loveda_r2u'}
 FACTORIAL = ('gsd', 'bands', 'season', 'gsd_bands', 'gsd_season', 'bands_season')
@@ -88,6 +93,10 @@ def build():
     for arm, benchmarks in (('tta', ENSEMBLE), *RIVALS.items(), *WITHOUT.values()):
         for b in benchmarks:
             run(CORE, b, 'dtst', arm)
+
+    for arm, pairs in CANDIDATES.items():            # After the core: who reads the restored look, and for how long?
+        for b, host in pairs:
+            run(READER, b, host, arm)
 
     # On hold: the rest of the suite
     for b in ('vh2pd_rgb', 'vh2pd_irrg'):           # 1. does it work, and is it more than an ensemble of views?
@@ -157,6 +166,15 @@ def read_json(path):
         return json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return {}
+
+
+def selected(only=''):
+    """The jobs of this call: those that match `only`, or the block READER with the source models it reads."""
+    jobs = build()
+    if only:
+        return [j for j in jobs if re.search(only, f'{j[0]} {j[1]}')]
+    sources = {f'source/{needs}' for block, _, needs in jobs if block == READER}
+    return [j for j in jobs if j[0] == READER or j[1] in sources]
 
 
 class Queue:
@@ -356,13 +374,13 @@ def main():
     ap.add_argument('--list', action='store_true')
     a = ap.parse_args()
     queue = Queue(*(p.resolve() for p in (a.data, a.runs, a.sources, a.probes)))
-    jobs = [j for j in build() if (re.search(a.only, f'{j[0]} {j[1]}') if a.only else j[0] == CORE)]
+    jobs = selected(a.only)
     if a.list:
         for block, name, _ in jobs:
             running = queue.status(name) != 'finished' and (queue.claims / name.replace('/', '__')).exists()
             print(f"{'running' if running else queue.status(name):15s} {block:14s} {name}")
         if not a.only:
-            print(f'({len(build()) - len(jobs)} more jobs are on hold: --list --only . shows them)')
+            print(f'({len(build()) - len(jobs)} more jobs do not run now: --list --only . shows them)')
         return
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     from scripts.collect_v3 import collect

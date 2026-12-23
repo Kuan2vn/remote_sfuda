@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# What run_alice.sbatch runs: the core of docs/EXPERIMENTS_V3.md, 22 training runs, most decisive first
-# (code/scripts/queue_v3.py). The rest of the suite is on hold.
+# What run_alice.sbatch runs: the 5 training runs that follow the core, docs/EXPERIMENTS_V3.md, section 5
+# (code/scripts/queue_v3.py). Keep runs_v3/ from the core: the new runs are compared with it.
 #   bash run_all.sh                                  on a GPU node, or: sbatch run_alice.sbatch
-#   python code/scripts/queue_v3.py --list           the jobs of the core and their state
-#   V3_ONLY='love2vh/dtst' bash run_all.sh           instead of the core, every job (also on hold) whose "block name" matches
+#   python code/scripts/queue_v3.py --list           these jobs and their state
+#   V3_ONLY='love2vh/dtst' bash run_all.sh           instead, every job of the suite whose "block name" matches
 # Finished work is skipped and interrupted runs resume. Submit it several times (a few minutes apart) to use several GPUs:
 # every job takes the next free run. results_v3.zip is refreshed after every job: send it.
 # It writes runs_v3/, results_v3/, results_v3.zip, probes_v2/, two small benchmark folders in data/rs_bench_v2/benchmarks/
