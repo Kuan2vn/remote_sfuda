@@ -21,15 +21,18 @@ import numpy as np
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
-from scripts.queue_v3 import CANDIDATES, CORE, DIFFERENT, ENSEMBLE, HOSTS, READER, RIVALS, WITHOUT, build  # noqa: E402
+from scripts.queue_v3 import (CANDIDATES, CORE, DIFFERENT, ENSEMBLE, HOSTS, NO_SEASON, READER, RIVALS, SETTLE,  # noqa: E402
+                              VARIANTS, WITHOUT, build)
 
 BENCHMARKS = (*DIFFERENT, 'loveda_r2u')
 TITLE = dict(vh2pd_rgb='VH→PD RGB', vh2pd_irrg='VH→PD IRRG', pd2vh_irrg='PD→VH IRRG', pdrgb2vh='PD RGB→VH',
              love2pd='LoveDA→PD', love2vh='LoveDA→VH', loveda_r2u='LoveDA R→U', dtst='DT-ST', s3t='S3T-SFDA',
              stable_st='Stable-ST', prosfda='ProSFDA', stcgn='St-CGN', snd='SND')
 ARM_ROWS = ('host', 'picst', 'gsd', 'bands', 'season', 'gsd_bands', 'gsd_season', 'bands_season', 'restored_only', 'aligned',
-            'source_reader', 'decay', 'season_both', 'season_native', 'visible_kept', 'tta', 'reversed', 'picst_v2')
-ARM_TITLE = {arm: f'{arm} (PIC-ST without {o})' for o, (arm, _) in WITHOUT.items()}
+            'source_reader', 'decay', *VARIANTS, 'season_both', 'season_native', 'visible_kept', 'tta', 'reversed', 'picst_v2')
+ARM_TITLE = {arm: f'{arm} (PIC-ST without {o})' for o, (arm, _) in WITHOUT.items()} | \
+    {'decay_nir': 'decay_nir (only a missing NIR band is rebuilt)', NO_SEASON: f'{NO_SEASON} (decay without season)',
+     'decay_from_1': 'decay_from_1 (weight 1 → 0)', 'decay_tta': 'decay_tta (fading generic views)'}
 OPERATORS = dict(vh2pd_rgb=('gsd', 'bands', 'season'), vh2pd_irrg=('gsd', 'bands', 'season'),
                  pd2vh_irrg=('gsd', 'bands', 'season'), love2pd=('gsd', 'season'), love2vh=('gsd', 'bands'))
 RULES = dict(works_mean=2.0, works_isprs=1.0, works_min=-1.0, works_positive=15, core_positive=5, knowledge_gain=1.0,
@@ -141,9 +144,9 @@ def main_effects(results, key='test_score', host='dtst'):
 
 
 def verdicts(results):
-    """The rules of docs/EXPERIMENTS_V3.md: {rule: (state, evidence)}. K1-K4 belong to the core, U1-U2 to the runs after it and
-    R1-R4 to the whole suite; the last two are left out until one of their runs has finished. Claims read the test split, decisions about the method the dev
-    split, with and without the clutter class (evidence: first / second number)."""
+    """The rules of docs/EXPERIMENTS_V3.md: {rule: (state, evidence)}. K1-K4 belong to the core, U1-U2 to the runs after it, L1-L7
+    to those that settle the method and R1-R4 to the whole suite; all but the first are left out until one of their runs has
+    finished. Claims read the test split, decisions about the method the dev split, with and without the clutter class (evidence: first / second number)."""
     R, out = RULES, {}
 
     def rule(name, have, need, passes, evidence):
@@ -183,22 +186,54 @@ def verdicts(results):
              bool(have) and min(map(min, have.values())) >= R['use_margin'],
              f'PIC-ST - {arm}: ' + ', '.join(f'{TITLE[b]} {both(g)}' for b, g in have.items()))
     finished = {'/'.join((*k[:3], f'seed{k[3]}')) for k in results.runs}
-    after = {name for block, name, _ in build() if block == READER}
+    after, settling = ({name for block, name, _ in build() if block == part} for part in (READER, SETTLE))
+
+    def against_host(b, h, arm):
+        """(passes the bar of U1 and U2?, evidence) with seed 1; None while a run is missing."""
+        gains = [results.gain(b, h, arm, key=key, seeds=(1,)) for key in ('test_score', *DEV)]
+        fused = results.fused_host(b) if h == 'dtst' else None  # the core fuses looks at test time for DT-ST only
+        if None in gains or (h == 'dtst' and fused is None):
+            return None
+        over = None if fused is None else results.scores(b, h, arm)[1] - fused
+        return (min(gains) > 0 and (over is None or over > 0),
+                f'{TITLE[b]}, {TITLE[h]}: test {gains[0]:+.2f}, dev {both(gains[1:])}' +
+                ('' if over is None else f', over fused looks {over:+.2f}'))
+
     if finished & after:
         for i, (arm, cells) in enumerate(CANDIDATES.items(), 1):
-            passes, evidence = [], []
-            for b, h in cells:
-                gains = [results.gain(b, h, arm, key=key, seeds=(1,)) for key in ('test_score', *DEV)]
-                fused = results.fused_host(b) if h == 'dtst' else None  # the core fuses looks at test time for DT-ST only
-                if None in gains or (h == 'dtst' and fused is None):
-                    continue
-                over = None if fused is None else results.scores(b, h, arm)[1] - fused
-                passes.append(min(gains) > 0 and (over is None or over > 0))
-                evidence.append(f'{TITLE[b]}, {TITLE[h]}: test {gains[0]:+.2f}, dev {both(gains[1:])}' +
-                                ('' if over is None else f', over fused looks {over:+.2f}'))
-            rule(f'U{i} {arm} is a better use of the restored look (test and dev)', len(passes), len(cells), all(passes),
-                 f'{arm} - host: ' + '; '.join(evidence))
-    if not finished - core - after:
+            have = [x for c in cells if (x := against_host(*c, arm))]
+            rule(f'U{i} {arm} is a better use of the restored look (test and dev)', len(have), len(cells),
+                 all(ok for ok, _ in have), f'{arm} - host: ' + '; '.join(text for _, text in have))
+    if finished & settling:
+        def beats_host(name, cells):
+            have = [x for c in cells if (x := against_host(*c, 'decay'))]
+            rule(name, len(have), len(cells), all(ok for ok, _ in have), 'decay - host: ' + '; '.join(text for _, text in have))
+
+        def compared(arm):
+            """{benchmark: [test, dev, dev without clutter]} of arm - decay, where both have finished."""
+            return {b: g for b in VARIANTS[arm]
+                    if None not in (g := [results.gain(b, 'dtst', arm, 'decay', k, (1,)) for k in ('test_score', *DEV)])}
+
+        def variant(name, arm, passes):
+            have = compared(arm)
+            mean = np.mean(list(have.values()), axis=0) if have else np.zeros(3)
+            rule(name, len(have), len(VARIANTS[arm]), bool(have) and passes(mean, np.array(list(have.values()))),
+                 f'{arm} - decay: ' + '; '.join(f'{TITLE[b]} test {g[0]:+.2f}, dev {both(g[1:])}' for b, g in have.items()))
+
+        beats_host('L1 decay holds without a NIR band (test and dev)', [('vh2pd_rgb', 'dtst')])
+        variant('L2 rebuilding only a missing NIR band is as good (test and dev)', 'decay_nir',
+                lambda mean, each: min(mean) >= 0 and each[:, 0].min() >= R['works_min'])
+        variant('L3 season is needed (dev)', NO_SEASON,
+                lambda mean, each: max(mean[1:]) <= -R['operator_effect'] and each[:, 1:].max() <= -R['use_margin'])
+        variant('L4 a weight from 1 is better than from 1/2 (test and dev)', 'decay_from_1',
+                lambda mean, each: min(mean) >= R['operator_effect'] and each.min() > 0)
+        variant('L5 decay is more than fading generic views (test)', 'decay_tta',
+                lambda mean, each: mean[0] <= -R['knowledge_gain'] and each[:, 0].max() < 0)
+        beats_host('L6 it carries over to Stable-ST (test and dev)', [('vh2pd_rgb', 'stable_st')])
+        g = results.gain('love2pd', 'dtst', 'decay', seeds=(1,))
+        rule('L7 it does no harm across a large gap (test)', int(g is not None), 1, g is not None and g >= R['works_min'],
+             '·' if g is None else f'decay - host: {TITLE["love2pd"]} {g:+.2f}')
+    if not finished - core - after - settling:
         return out
 
     works('R1 it works (test)', list(product(DIFFERENT, HOSTS)), R['works_positive'])
@@ -241,26 +276,31 @@ def report(results, status):
     for h in HOSTS:
         rows += [[TITLE[h]] + [cell(results.scores(b, h)) for b in BENCHMARKS],
                  [f'{TITLE[h]} + PIC-ST'] + [cell(results.scores(b, h, 'picst')) if b in DIFFERENT else '= host' for b in BENCHMARKS],
-                 ['gain'] + [signed(results.gain(b, h)) if b in DIFFERENT else '0' for b in BENCHMARKS]]
+                 ['gain'] + [signed(results.gain(b, h)) if b in DIFFERENT else '0' for b in BENCHMARKS],
+                 [f'{TITLE[h]} + PIC-ST, decay'] + [cell(results.scores(b, h, 'decay')) if b in DIFFERENT else '= host' for b in BENCHMARKS],
+                 ['gain, same seeds'] + [signed(results.gain(b, h, 'decay')) if b in DIFFERENT else '0' for b in BENCHMARKS]]
     lines += compact(head, rows)
     lines += ['mIoU without clutter (ISPRS benchmarks):', '']
     rows = []
     isprs = [b for b in BENCHMARKS if not b.startswith('love')]
     for h in HOSTS:
         rows += [[TITLE[h]] + [cell(results.scores(b, h, key='test_miou5')) for b in isprs],
-                 [f'{TITLE[h]} + PIC-ST'] + [cell(results.scores(b, h, 'picst', 'test_miou5')) for b in isprs]]
+                 [f'{TITLE[h]} + PIC-ST'] + [cell(results.scores(b, h, 'picst', 'test_miou5')) for b in isprs],
+                 [f'{TITLE[h]} + PIC-ST, decay'] + [cell(results.scores(b, h, 'decay', 'test_miou5')) for b in isprs]]
     lines += compact(['Method'] + [TITLE[b] for b in isprs], rows)
 
-    lines += ['## 2. Is each gain larger than the variation between test tiles? (seed 1)', '',
-              'Paired 95% interval of the gain when the test tiles are resampled, and the tiles that improve.', '']
+    lines += ['## 2. Is each gain larger than the variation between test tiles?', '',
+              'Paired 95% interval of the gain when the test tiles are resampled, and the tiles that improve. Seed 1.', '']
     rows = []
-    for b, h in product(DIFFERENT, HOSTS):
-        pair = [results.runs.get((b, h, a, 1)) for a in ('host', 'picst')]
+    for b, h, (arm, base, s) in product(DIFFERENT, HOSTS, (('picst', 'host', 1), ('decay', 'host', 1),
+                                                           *((a, 'decay', 1) for a in VARIANTS))):
+        pair = [results.runs.get((b, h, a, s)) for a in (base, arm)]
         if all(pair):
             tiles = [json.loads((r['folder'] / 'final' / 'looks.json').read_text())['splits']['target_eval']['recorded']['tiles']
                      for r in pair]
             low, high, better, n = paired_interval(*tiles, pair[0]['classes'], pair[0]['report_classes'])
-            rows.append([f'{TITLE[b]}, {TITLE[h]}', signed(results.gain(b, h, seeds=(1,))), f'[{low:+.1f}, {high:+.1f}]',
+            label = '' if arm == 'picst' else f', {arm}' if base == 'host' else f', {arm} - {base}'
+            rows.append([f'{TITLE[b]}, {TITLE[h]}{label}', signed(results.gain(b, h, arm, base, seeds=(s,))), f'[{low:+.1f}, {high:+.1f}]',
                          f'{better} of {n}'])
     lines += table(['Benchmark, host', 'Gain', '95% interval', 'Tiles that improve'], rows) if rows else ['·', '']
 
@@ -295,7 +335,7 @@ def report(results, status):
                                                          looks['report_classes']))
         rows = [['recorded (score)'] + [f"{label_score(b, 'recorded'):.1f}" for b in names]]
         for a in ARM_ROWS[1:]:
-            if a not in ('aligned', 'source_reader', 'decay', 'picst_v2'):  # not a different first label, or not a look
+            if a not in ('aligned', 'source_reader', 'picst_v2') and not a.startswith('decay'):  # not a different first label, or not a look
                 rows.append([ARM_TITLE.get(a, a)] + [signed(None if label_score(b, a) is None else label_score(b, a) -
                                                             label_score(b, 'recorded')) for b in names])
         rows.append(['season shift d'] + [f"{results.looks[b]['season_shift']:.2f}" for b in names])
@@ -324,19 +364,19 @@ def report(results, status):
 
     lines += ['## 6. Test IoU per class (seed 1)', '']
     for b, h in product(BENCHMARKS, HOSTS):
-        pair = [results.runs.get((b, h, a, 1)) for a in ('host', 'picst')]
+        pair = [results.runs.get((b, h, a, 1)) for a in ('host', 'picst', 'decay', *VARIANTS)]
         if pair[0]:
             iou = lambda r: ['·' if (v := r['endpoint']['test_iou'].get(c)) is None else f'{v:.1f}' for c in r['classes']]
-            lines += table([TITLE[b]] + pair[0]['classes'], [[n] + iou(r) for n, r in zip((TITLE[h], '+ PIC-ST'), pair) if r])
+            lines += table([TITLE[b]] + pair[0]['classes'], [[n] + iou(r) for n, r in zip((TITLE[h], '+ PIC-ST', '+ PIC-ST, decay', *(f'+ {a}' for a in VARIANTS)), pair) if r])
 
-    lines += ['## 7. Test score every 1000 updates (seed 1)', '']
-    rows = [[f'{TITLE[b]}, {TITLE[h]}, {a}'] + [f"{p['test_score']:.1f}" for p in r['curve']]
-            for (b, h, a, s), r in sorted(results.runs.items()) if s == 1]
+    lines += ['## 7. Test score every 1000 updates', '']
+    rows = [[f'{TITLE[b]}, {TITLE[h]}, {a}' + f', seed {s}' * (s > 1)] + [f"{p['test_score']:.1f}" for p in r['curve']]
+            for (b, h, a, s), r in sorted(results.runs.items())]
     if rows:
         lines += table(['Run'] + [f'{i}k' for i in range(max(map(len, rows)) - 1)], [r + ['·'] * (max(map(len, rows)) - len(r)) for r in rows])
     lines += ['## 8. Queue', '']
     lines += [f"{title}: {', '.join(f'{v} {k}' for k, v in sorted(status[part].items())) or 'none finished'}." for title, part in
-              (('Jobs of the core', 'core'), ('Jobs that follow the core', 'reader'), ('Other jobs of the suite', 'rest'))] + ['']
+              (('Jobs of the core', 'core'), ('Jobs that follow the core', 'reader'), ('Jobs that settle the method', 'settle'), ('Other jobs of the suite', 'rest'))] + ['']
     if status['failed']:
         lines += ['Failed (resumed by the next submission): ' + ', '.join(status['failed']) + '.', '']
     return '\n'.join(lines)
@@ -349,7 +389,8 @@ def collect(runs, data, probes, output):
     states = {name: queue.status(name) for name in blocks}
     status = dict(core=Counter(s for n, s in states.items() if blocks[n] == CORE),
                   reader=Counter(s for n, s in states.items() if blocks[n] == READER),
-                  rest=Counter(s for n, s in states.items() if blocks[n] not in (CORE, READER) and s != 'open'),
+                  settle=Counter(s for n, s in states.items() if blocks[n] == SETTLE),
+                  rest=Counter(s for n, s in states.items() if blocks[n] not in (CORE, READER, SETTLE) and s != 'open'),
                   failed=[n for n, s in states.items() if s == 'failed'])
     building = output.with_name(f'.{output.name}-{uuid.uuid4().hex}')
     building.mkdir(parents=True)

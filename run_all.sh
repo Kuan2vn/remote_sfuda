@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# What run_alice.sbatch runs: the 5 training runs that follow the core, docs/EXPERIMENTS_V3.md, section 5
-# (code/scripts/queue_v3.py). Keep runs_v3/ from the core: the new runs are compared with it.
+# What run_alice.sbatch runs: the 12 training runs that settle the method, docs/EXPERIMENTS_V3.md, section 6
+# (code/scripts/queue_v3.py). Keep runs_v3/: the new runs are compared with the earlier ones.
 #   bash run_all.sh                                  on a GPU node, or: sbatch run_alice.sbatch
 #   python code/scripts/queue_v3.py --list           these jobs and their state
 #   V3_ONLY='love2vh/dtst' bash run_all.sh           instead, every job of the suite whose "block name" matches

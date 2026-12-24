@@ -1,5 +1,5 @@
-"""The queue behind run_all.sh: the 5 training runs of docs/EXPERIMENTS_V3.md, section 5, that follow the core and decide how
-the restored look is used. The core and the rest of the suite run only if they are asked for.
+"""The queue behind run_all.sh: the 12 training runs of docs/EXPERIMENTS_V3.md, section 6, that fix the form of the
+method. The earlier runs and the rest of the suite run only if they are asked for.
 
   python code/scripts/queue_v3.py            work through these runs on this GPU until nothing is left to do
   python code/scripts/queue_v3.py --list     show them and their state (with --only . all jobs of the suite)
@@ -29,13 +29,18 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 
-CORE, READER = 'core', 'reader'  # READER is the block that runs by default
+CORE, READER, SETTLE = 'core', 'reader', 'settle'  # SETTLE is the block that runs by default
 HOSTS = ('dtst', 's3t', 'stable_st')
 # The two candidates for the use of the restored look -> the pairs of benchmark and host that decide on them, most decisive
 # first. vh2pd_irrg/dtst/source_reader has run in the core.
 CANDIDATES = {
     'source_reader': (('pd2vh_irrg', 'dtst'), ('vh2pd_rgb', 'stable_st'), ('vh2pd_rgb', 'dtst'), ('vh2pd_irrg', 'dtst')),
     'decay': (('vh2pd_irrg', 'dtst'), ('pd2vh_irrg', 'dtst'))}
+# The runs that fix the form of the method (seed 1, DT-ST): variant of `decay` -> the benchmarks where it is compared with it
+NO_SEASON = 'decay_gsd_bands'
+VARIANTS = {
+    'decay_nir': ('vh2pd_rgb', 'pd2vh_irrg', 'vh2pd_irrg'), NO_SEASON: ('vh2pd_irrg', 'pd2vh_irrg'),
+    'decay_from_1': ('love2pd', 'vh2pd_rgb'), 'decay_tta': ('vh2pd_irrg', 'pd2vh_irrg')}
 DIFFERENT = ('vh2pd_rgb', 'vh2pd_irrg', 'pd2vh_irrg', 'love2pd', 'love2vh', 'pdrgb2vh')  # source and target differ
 SOURCE_TASK = {'vh2pd_rgb': 'vh2pd', 'vh2pd_irrg': 'vh2pd', 'love2pd': 'loveda_r2u', 'love2vh': 'loveda_r2u'}
 FACTORIAL = ('gsd', 'bands', 'season', 'gsd_bands', 'gsd_season', 'bands_season')
@@ -97,6 +102,12 @@ def build():
     for arm, pairs in CANDIDATES.items():            # After the core: who reads the restored look, and for how long?
         for b, host in pairs:
             run(READER, b, host, arm)
+    for b in ('vh2pd_rgb', 'love2pd'):               # `decay` on the other benchmarks of the core, and its variants
+        run(SETTLE, b, 'dtst', 'decay')
+    for arm, benchmarks in VARIANTS.items():
+        for b in benchmarks:
+            run(SETTLE, b, 'dtst', arm)
+    run(SETTLE, 'vh2pd_rgb', 'stable_st', 'decay')   # on another host?
 
     # On hold: the rest of the suite
     for b in ('vh2pd_rgb', 'vh2pd_irrg'):           # 1. does it work, and is it more than an ensemble of views?
@@ -169,12 +180,12 @@ def read_json(path):
 
 
 def selected(only=''):
-    """The jobs of this call: those that match `only`, or the block READER with the source models it reads."""
+    """The jobs of this call: those that match `only`, or the block SETTLE with the source models it reads."""
     jobs = build()
     if only:
         return [j for j in jobs if re.search(only, f'{j[0]} {j[1]}')]
-    sources = {f'source/{needs}' for block, _, needs in jobs if block == READER}
-    return [j for j in jobs if j[0] == READER or j[1] in sources]
+    sources = {f'source/{needs}' for block, _, needs in jobs if block == SETTLE}
+    return [j for j in jobs if j[0] == SETTLE or j[1] in sources]
 
 
 class Queue:

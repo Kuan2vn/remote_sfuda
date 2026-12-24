@@ -1,10 +1,10 @@
 # The v3 suite: does PIC-ST work, and why?
 
-**Now running: the 5 training runs of section 5.** The core (section 4) has been read: the method does not stay as it was, and these
-runs decide how it changes. The rest of the suite (sections 6 and 7) is on hold.
+**Now running: the 12 training runs of section 6.** The core (section 4) and the runs after it (section 5) have been read. These runs
+fix the form of the method. The rest of the suite (sections 7 and 8) is on hold.
 
 Fixed on 2026-12-22, before any run of this suite was read; section 5 was added on 2026-12-23, after the core and before its own
-runs. The tables and the state of every rule below are written by
+runs, and section 6 on 2026-12-24, after section 5 was read and before its own runs. The tables and the state of every rule below are written by
 `code/scripts/collect_v3.py` into `results_v3/RESULTS_V3.md` after each finished job.
 
 ## 1. The method under test
@@ -44,7 +44,7 @@ clutter have no counterpart in LoveDA and are ignored.
 
 ## 2. How to run
 
-`sbatch run_alice.sbatch`, or `bash run_all.sh` on a GPU node. It runs section 5 and stops. Nothing of the v2 suite is started.
+`sbatch run_alice.sbatch`, or `bash run_all.sh` on a GPU node. It runs section 6 and stops. Nothing of the v2 suite is started.
 Use the folder in which the core ran: the new runs are compared with those in `runs_v3/`, and `pd2vh_irrg` reuses its source model.
 
 - **More GPUs:** submit the job several times, a few minutes apart, because each job first updates the code in the shared
@@ -57,7 +57,7 @@ Use the folder in which the core ran: the new runs are compared with those in `r
 - **Output:** one file, `results_v3.zip`, refreshed after every job. It holds the tables, curves and logs, no checkpoints.
 - **Time:** in the v2 runs 1000 updates took about 10 minutes with DT-ST and 19 with Stable-ST, evaluation included, so about
   1.5 and 3 GPU hours per run. The restored look adds about 5% to an update, and about 40% on `pd2vh_irrg`, where it is enlarged.
-  The 5 runs of section 5 need about 10 GPU hours in total. More GPUs shorten this.
+  The 12 runs of section 6 need about 22 GPU hours in total. More GPUs shorten this.
 - **GPU memory:** up to 10.0 GiB with DT-ST and 13.3 GiB with Stable-ST, measured at full batch size on a T4 (15 GiB).
 - **Disk:** about 0.1 GB per finished run (the last checkpoint), and 1-2 GB more while a run is active.
 
@@ -70,7 +70,7 @@ Use the folder in which the core ran: the new runs are compared with those in `r
 - **Score:** test mIoU over all classes; for `love2pd` and `love2vh` the mean over the three shared classes. mIoU without
   clutter is reported next to it for the ISPRS benchmarks.
 - **Test and dev:** claims (K1, K2, R1, R2) read the test split. Decisions about the method (K3, K4, R3, R4; for U1 and U2 see
-  section 5) read only
+  section 5, for L1-L7 section 6) read only
   `target_dev`, the labelled tiles held out from the target training set. They are read twice, with and without the clutter
   class, and a rule passes only if both readings pass: one of the three Potsdam dev tiles (`7_10`) holds most of the dev clutter.
 - The last checkpoint is scored a second time, tile by tile, and must reproduce the curve. The tile scores give a paired
@@ -98,7 +98,7 @@ Runs 1-11 show whether the method works. Runs 12-22 settle its form: each of the
 it, and every other use of the restored image (14-17) runs where it has its best chance. Everything that only fills the main
 table or adds seeds is on hold.
 
-Before each benchmark, and without training, the source model scores the first teacher labels of all arms of section 6 that change
+Before each benchmark, and without training, the source model scores the first teacher labels of all arms of section 7 that change
 them, and of PIC-ST with other settings than the fixed ones. So the full ablation exists on four benchmarks for the labels, and
 its decisive part for the trained models.
 
@@ -115,7 +115,7 @@ its decisive part for the trained models.
 |---|---|
 | K1-K4 pass | The method is settled as it is. Next come the missing cells of the main table and more seeds |
 | K1 misses only because one pair lies between −1.0 and 0 | Seed 2 of all five pairs runs, not only of that one, and K1 is read on the mean of both seeds |
-| K1 fails otherwise | The rest stays on hold. The method changes once and only the runs with a restored look are repeated; hosts, TTA teachers and source model stay valid. What to change is read from K3, K4, the first labels and the logs (section 8), not from the test split. Since a test result has then led to the change, the claim for the changed method rests on `pdrgb2vh` and `love2vh`, whose test scores no decision has read |
+| K1 fails otherwise | The rest stays on hold. The method changes once and only the runs with a restored look are repeated; hosts, TTA teachers and source model stay valid. What to change is read from K3, K4, the first labels and the logs (section 9), not from the test split. Since a test result has then led to the change, the claim for the changed method rests on `pdrgb2vh` and `love2vh`, whose test scores no decision has read |
 | K2 fails | No claim on acquisition knowledge: a generic ensemble does as well |
 | K3 fails for GSD or season | That operator is removed: it has been tested in both directions |
 | K3 fails for bands | `visible_kept` runs on `vh2pd_rgb`: is the rebuilt NIR band at fault, or the visible bands that move with it? |
@@ -157,7 +157,59 @@ The host is DT-ST unless named.
   shift accumulate.
 - Every benchmark of the core stays in the paper, also those where the method loses.
 
-## 6. On hold: the rest of the suite
+## 6. Fixing the form of the method: 12 training runs
+
+Section 5 has been read: U1 fails, U2 passes. So `decay` is the candidate, on two benchmarks and one host so far. Before the two unread
+benchmarks are opened, these runs carry it to the other benchmarks of the core and try the changes that the results so far point to.
+The host is DT-ST unless named; seed 1. Every variant differs from `decay` in one thing only.
+
+| Training run, in the order of the queue | Question |
+|---|---|
+| 1-2. `vh2pd_rgb`, `love2pd`: `decay` | Does it keep the gain without a NIR band, and do no harm across a large gap? |
+| 3-5. `vh2pd_rgb`, `pd2vh_irrg`, `vh2pd_irrg`: `decay_nir`, which rebuilds a missing NIR band and leaves the other bands as recorded | Is the nearest-band rule for the visible bands worth having? The first labels are better without it on two of three benchmarks, on test and on dev |
+| 6-7. `vh2pd_irrg`, `pd2vh_irrg`: `decay_gsd_bands` (without season) | Is the season shift needed? K3 failed it, but with a fixed weight, where the shift accumulates |
+| 8-9. `love2pd`, `vh2pd_rgb`: `decay_from_1`, where the weight of the restored look falls from 1 instead of ½ | Should the teacher start with the restored look alone? `restored_only` is far ahead early on `love2pd` and then collapses. Part of that lead is chance: its share of forest runs away and passes the true value on the way |
+| 10-11. `vh2pd_irrg`, `pd2vh_irrg`: `decay_tta`, where three generic looks share the falling weight | Is it knowledge of the acquisition, or would any second view do that fades out? |
+| 12. `vh2pd_rgb`, Stable-ST: `decay` | Does it work on the host where both earlier forms lost? |
+
+"Dev" always means both readings, with and without clutter. "Mean" is over the benchmarks of the variant.
+
+| Rule | Passes if |
+|---|---|
+| **L1 It holds without a NIR band** | `vh2pd_rgb`: the bar of U2, unchanged (gain over the host positive on test and dev, test above the host with fused looks) |
+| **L2 Rebuilding only a missing NIR band is as good** | `decay_nir` − `decay`: mean ≥ 0 on test and dev, and nowhere below −1.0 on test. A tie goes to the simpler rule |
+| **L3 Season is needed** (dev) | `decay` − without season ≥ +0.5 on average, and on neither benchmark below −0.5: its sign flips between them |
+| **L4 A weight from 1 is better** | `decay_from_1` − `decay`: mean ≥ +0.5 on test and dev, and positive on both benchmarks in every reading |
+| **L5 It is more than fading generic views** (test) | `decay` − `decay_tta` positive on both benchmarks and ≥ +1.0 on average |
+| **L6 It carries over to Stable-ST** | gain positive on test and dev |
+| **L7 It does no harm across a large gap** (test) | `love2pd`: gain ≥ −1.0 |
+
+| Outcome | What follows |
+|---|---|
+| L2 passes | The nearest-band rule is dropped: the method rebuilds what the target does not record and nothing else |
+| L3 fails | The season operator is dropped |
+| L4 passes | `decay_from_1` also runs on `vh2pd_irrg` and `pd2vh_irrg`, and is adopted if its mean over all four stays ≥ 0 against `decay` on test and dev |
+| None of these | The form is `decay` as it is |
+| L1 fails | No form is fixed: the gain does not carry over to a target without a NIR band |
+| L5 fails | No claim on acquisition knowledge: a fading ensemble of views does as well. This would remove the core of the paper |
+| L6 fails | The form stays; no plug-in claim beyond DT-ST until another host has shown a gain |
+| L7 fails | The form stays; the LoveDA → Potsdam result is reported as its limit |
+
+**After that the form is frozen.** If it differs from every arm that has been trained, it first runs on the four benchmarks of the core
+and has to pass L1 there. Then, once: host and method on `love2vh` and `pdrgb2vh`, which nobody has read. The claim of a gain on new
+data passes if both test gains are positive and their mean is ≥ +1.0; if not, the paper says so and the form is not changed again. The
+ablations that are left (without GSD, without bands) are trained with the frozen form.
+
+- These rules read the test split of benchmarks whose test scores have already been read. That is why the claim rests on the other two.
+- Section 5 asked `decay` to pass with Stable-ST too before it replaced the fixed weight. This is changed before any of these runs: the
+  fixed weight itself loses to that host, so a failure there limits the claim (L6) and is no reason to go back.
+- **One seed.** The intervals cover the test tiles, not the variation between trainings. A difference of a few tenths is no evidence,
+  whatever the rule says; more seeds for the main table come after the form is frozen.
+- Not tried: another end point of the decay (the scores of `decay` and of the fixed weight are close until the middle of the run, and
+  late in the run the restored look hardly changes a label), and another strength of the season shift (on the first labels it trades one
+  confusion of trees and low vegetation for the other).
+
+## 7. On hold: the rest of the suite
 
 | Block | What it adds to the core | Training runs | Question |
 |---|---|---:|---|
@@ -173,7 +225,7 @@ The host is DT-ST unless named.
 | 10 seeds | seeds 2 and 3 of all three hosts with and without PIC-ST | 72 | Mean ± std |
 | 11 snd | SND on the seven benchmarks | 7 | Main table; last because one run takes 29000 updates |
 
-This is the largest version of the suite, 160 runs. How much of it is needed is decided after section 5, before any of it runs.
+This is the largest version of the suite, 160 runs. How much of it is needed is decided after section 6, before any of it runs.
 DGLE is not in this suite: one run costs several times more than any other method.
 
 **Ablations and controls (DT-ST).** The core trains seven of these arms on one or two benchmarks each; block 6 is the full set.
@@ -186,7 +238,7 @@ DGLE is not in this suite: one run costs several times more than any other metho
 | `restored_only` | the teacher reads only the restored look | all five |
 | `aligned` | input alignment, the usual practice: teacher, student and test all read the image with the GSD and the bands restored; no season shift, which is not an image operation | where the restored image is not larger |
 | `source_reader` | the frozen source model reads the restored look | the three ISPRS ones (section 5) |
-| `decay` | the weight of the restored look falls from ½ to 0 | section 5 only |
+| `decay`, `decay_*` | the weight of the restored look falls from ½ to 0; with one thing changed (section 6) | sections 5 and 6 only |
 | `season_both` | the season shift on both looks | the three ISPRS ones |
 | `season_native` | the season shift alone, on the recorded look (C0 of the earlier PIC-ST) | the three ISPRS ones |
 | `visible_kept` | only the NIR band is rebuilt, the visible bands stay as recorded | `vh2pd_rgb` |
@@ -200,9 +252,9 @@ Two studies need no training:
 - **Fused looks at test time:** the final DT-ST models are tested once more with fused looks, to see whether fusing at test
   time alone would do the same job.
 
-## 7. Rules of the whole suite
+## 8. Rules of the whole suite
 
-They apply once the suite goes on after the core; until then the results show only K1-K4, U1 and U2.
+They apply once the suite goes on after the core; until then the results show only K1-K4, U1, U2 and L1-L7.
 
 | Rule | Passes if |
 |---|---|
@@ -215,7 +267,7 @@ They apply once the suite goes on after the core; until then the results show on
 If R3 or R4 fails for an operator or a use, the method changes accordingly, once, and all runs with PIC-ST are repeated with
 the changed method. `pdrgb2vh` takes no part in any of these decisions, not even with its dev split.
 
-## 8. What a failure would mean
+## 9. What a failure would mean
 
 | Observation | Meaning | Next step |
 |---|---|---|
@@ -229,7 +281,7 @@ the changed method. `pdrgb2vh` takes no part in any of these decisions, not even
 | gains only on `vh2pd_rgb` | it is about the missing NIR band | claim that only |
 | `picst_v2` > PIC-ST | the student-side edit C1 still matters | test C1 on top of the two looks |
 
-## 9. What was known before
+## 10. What was known before
 
 - The form of the method (two looks with equal weight, nearest-band rule, season shift on the restored look) was chosen with
   frozen source models on `target_dev` chips of `vh2pd_rgb`, `vh2pd_irrg` and `pd2vh_irrg` (for the last with a 20k-step

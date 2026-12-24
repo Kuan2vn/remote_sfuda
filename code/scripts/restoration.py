@@ -32,7 +32,7 @@ from scripts.dtst_phenology import _margin, _normalised, _pixels, leaf_off
 ACQUISITION = Path(__file__).resolve().parents[1] / 'configs' / 'acquisition.json'
 VEGETATION = {6: (3, [0, 2, 5]), 7: (5, [0, 4, 6])}  # classes -> (vegetation class, its ground classes), as picst_gate.py
 ESTIMATOR = dict(texture=0.5, update_every=50, buffer=20, warm_start_batches=20)
-FADE = 9000  # updates of a run (run_v3.ENDPOINT): the arm 'decay' brings the weight of the restored look to 0 at its end
+FADE = 9000  # updates of a run (run_v3.ENDPOINT): the arms 'decay*' bring the weight of the restored look to 0 at its end
 MAX_SCALE = 2.6  # larger enlargements cannot be read during training
 _ALL = dict(gsd=True, bands=True, season=True)
 ARMS = {
@@ -49,6 +49,10 @@ ARMS = {
     'aligned':       dict(gsd=True, bands=True, use='input'),  # the usual input alignment: student and test read it too
     'source_reader': dict(_ALL, reader='source'),     # the frozen source model reads the restored look
     'decay':         dict(_ALL, fade=True),           # the teacher reads it with a weight that falls linearly from 1/2 to 0
+    'decay_nir':       dict(_ALL, nir_only=True, fade=True),   # ... and only a missing NIR plane is rebuilt, the others stay
+    'decay_from_1':    dict(_ALL, fade=True, start=1.0),       # ... and the weight falls from 1 instead of 1/2
+    'decay_gsd_bands': dict(gsd=True, bands=True, fade=True),  # decay without season
+    'decay_tta':       dict(generic=True, fade=True),          # the generic looks of tta share the falling weight
     'season_both':   dict(_ALL, season_both=True),    # the season shift on both looks
     'season_native': dict(season=True, use='only'),   # the season shift alone, at full strength (the earlier PIC-ST C0)
     'visible_kept':  dict(_ALL, visible_kept=True),   # only the NIR plane is rebuilt, the visible planes stay as recorded
@@ -94,8 +98,8 @@ def _settings(meta, arm, table):
         scale, planes, season = p['scale'], p['planes'], p['season']
         if spec.get('reversed'):
             scale, planes, season = 1 / scale, p['bands'], -season
-        if spec.get('visible_kept'):
-            if 'NIR*' not in planes:
+        if spec.get('visible_kept') or spec.get('nir_only'):
+            if 'NIR*' not in planes and not spec.get('nir_only'):
                 return None
             planes = [q if q == 'NIR*' else p['bands'][i] for i, q in enumerate(planes)]
         look = dict(scale=scale if spec.get('gsd') else 1.0, planes=planes if spec.get('bands') else p['bands'],
@@ -110,7 +114,7 @@ def _settings(meta, arm, table):
     vegetation, ground = VEGETATION[len(meta['classes'])]
     return dict(looks=looks, reader=spec.get('reader', 'teacher'), align=align, bands=p['bands'],
                 vegetation=vegetation, ground=list(ground), estimator=dict(ESTIMATOR),
-                **(dict(fade=FADE) if spec.get('fade') else {}))  # absent in the other arms: their settings stay as they were
+                **(dict(fade=FADE) if spec.get('fade') else {}), **(dict(start=spec['start']) if 'start' in spec else {}))  # absent in the other arms: their settings stay as they were
 
 
 def resolve(meta, arm, table=None):
@@ -126,7 +130,7 @@ def resolve(meta, arm, table=None):
 
 
 def validate(s):
-    if set(s) - {'fade'} != {'arm', 'looks', 'reader', 'align', 'bands', 'vegetation', 'ground', 'estimator'}:
+    if set(s) - {'fade', 'start'} != {'arm', 'looks', 'reader', 'align', 'bands', 'vegetation', 'ground', 'estimator'}:
         raise ValueError('Restoration settings have missing or unknown keys')
     planes = {*s['bands'], 'NIR*'}
     if s['reader'] not in ('teacher', 'source') or not s['looks'] or len(s['bands']) != 3:
@@ -139,7 +143,9 @@ def validate(s):
     if s['align'] is not None and (set(s['align']) != {'scale', 'planes'} or not 0.05 <= s['align']['scale'] <= 1 or
                                    not set(s['align']['planes']) <= planes or s['reader'] != 'teacher'):
         raise ValueError('Invalid input alignment')
-    if 'fade' in s and (type(s['fade']) is not int or s['fade'] <= 0 or len(s['looks']) != 2):
+    if 'fade' in s and (type(s['fade']) is not int or s['fade'] <= 0 or len(s['looks']) < 2):
+        raise ValueError('Invalid schedule')
+    if 'start' in s and ('fade' not in s or not 0 < s['start'] <= 1):
         raise ValueError('Invalid schedule')
     if s['vegetation'] in s['ground'] or set(s['estimator']) != set(ESTIMATOR):
         raise ValueError('Invalid season settings')
@@ -249,11 +255,12 @@ class LookTeacher:
                 self._estimate(images, encoder, classifier)
 
     def weights(self):
-        """Weight of the recorded and of the restored look; None: equal, all through the run."""
+        """Weight of every look, the recorded one first: the others share what falls to 0, from 1/2 unless `start`; None: equal, all through the run."""
         if 'fade' not in self.s:
             return None
-        restored = .5 * max(0., 1 - self.step / self.s['fade'])
-        return 1 - restored, restored
+        restored = self.s.get('start', .5) * max(0., 1 - self.step / self.s['fade'])
+        others = len(self.s['looks']) - 1
+        return (1 - restored, *[restored / others] * others)
 
     def update(self, images, encoder, classifier, iteration):
         self.step = iteration
@@ -280,7 +287,7 @@ class LookTeacher:
     @property
     def last_record(self):
         return dict({k: float(v) for k, v in self._stats.items()}, look_season_shift=self.delta,
-                    **({} if self.weights() is None else dict(look_restored_weight=self.weights()[1])))
+                    **({} if self.weights() is None else dict(look_restored_weight=1 - self.weights()[0])))
 
     def state_dict(self):
         return dict(drops=list(self.drops), delta=self.delta, last_update=self.last_update, step=self.step)
