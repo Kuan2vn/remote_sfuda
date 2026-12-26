@@ -15,9 +15,9 @@ import numpy as np
 import torch
 from PIL import Image
 
-from scripts import collect_v3, queue_v3
+from scripts import collect_v3, final_form, queue_v3
 from scripts.prepare_cross import CROSS, ISPRS_TO_LOVEDA, REPORT, build as prepare
-from scripts.restoration import (ARMS, LookTeacher, assemble, combine, is_recorded, plan, read, resolve, validate)
+from scripts.restoration import (ARMS, LookTeacher, assemble, combine, domains, is_recorded, plan, read, resolve, validate)
 
 CODE = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((CODE / 'configs' / 'benchmarks.json').read_text(encoding='utf-8'))
@@ -305,15 +305,69 @@ class QueueOrder(unittest.TestCase):
                           'vh2pd_rgb/dtst/source_reader', 'vh2pd_irrg/dtst/decay', 'pd2vh_irrg/dtst/decay'])
 
     def test_runs_that_settle_the_method(self):
-        names = [n for _, n, _ in queue_v3.selected()]
-        self.assertEqual(sorted(names[:2]), ['source/loveda_r2u', 'source/pd2vh_irrg'])
-        self.assertEqual([n.removesuffix('/seed1') for n in names[2:]], [
+        names = [n for block, n, _ in queue_v3.build() if block == queue_v3.SETTLE]
+        self.assertEqual([n.removesuffix('/seed1') for n in names], [
             'vh2pd_rgb/dtst/decay', 'love2pd/dtst/decay',
             'vh2pd_rgb/dtst/decay_nir', 'pd2vh_irrg/dtst/decay_nir', 'vh2pd_irrg/dtst/decay_nir',
             'vh2pd_irrg/dtst/decay_gsd_bands', 'pd2vh_irrg/dtst/decay_gsd_bands',
             'love2pd/dtst/decay_from_1', 'vh2pd_rgb/dtst/decay_from_1',
             'vh2pd_irrg/dtst/decay_tta', 'pd2vh_irrg/dtst/decay_tta', 'vh2pd_rgb/stable_st/decay'])
         self.assertFalse([n for n in names if 'pdrgb2vh' in n or 'love2vh' in n], 'two benchmarks stay unread')
+
+    def test_runs_of_the_paper(self):
+        jobs = queue_v3.selected()
+        self.assertEqual([n for b, n, _ in jobs if b != queue_v3.PAPER], ['source/loveda_r2u', 'source/pd2vh_irrg'])
+        names = [n for b, n, _ in jobs if b == queue_v3.PAPER]
+        self.assertEqual([n for n in names if n.count('/') == 1], ['source/pdrgb2vh', 'looks/pdrgb2vh', 'looks/love2vh'])
+        runs = [n for n in names if n.count('/') == 3]
+        self.assertEqual(len(runs), 47)
+        self.assertEqual(runs[:6], [f'{r}/seed1' for r in (
+            'pdrgb2vh/dtst/host', 'pdrgb2vh/dtst/decay', 'love2vh/dtst/host', 'love2vh/dtst/decay',
+            'vh2pd_irrg/s3t/host', 'vh2pd_irrg/s3t/decay_nir')])
+        count = lambda test: sum(map(test, (n.split('/') for n in runs)))
+        self.assertEqual([count(lambda r: r[1] in ('s3t', 'stable_st')), count(lambda r: r[3] != 'seed1'),
+                          count(lambda r: r[1] in ('prosfda', 'stcgn'))], [11, 12, 6])
+        everything = {n for _, n, _ in queue_v3.build()}
+        for b in queue_v3.DIFFERENT:
+            self.assertIn(f'{b}/dtst/{final_form.METHOD[b]}/seed1', everything)
+
+    def test_form_of_the_method(self):
+        look = lambda b, arm: resolve(meta(b), arm)['looks'][1]
+        for b, arm in final_form.METHOD.items():  # bands change only if exactly one of the two sensors has a NIR band
+            source, target = (d[1] for d in domains(meta(b)))
+            recorded = resolve(meta(b), arm)['bands']
+            expected = {(True, False): ['NIR*', *recorded[1:]], (False, True): ['R', 'G', 'G']}.get(
+                ('IR' in source, 'IR' in target), recorded)
+            self.assertEqual(look(b, arm)['planes'], expected, b)
+            self.assertEqual(look(b, arm)['scale'], plan(meta(b))['scale'])
+        for part, key in (('season', 'season'), ('gsd', 'scale'), ('bands', 'planes')):  # each ablation takes away one thing
+            for b, arm in final_form.PARTS[part].items():
+                full = resolve(meta(b), final_form.METHOD[b])
+                less = dict(full, arm=arm, looks=[full['looks'][0], dict(full['looks'][1], **{key: full['looks'][0][key]})])
+                self.assertEqual(resolve(meta(b), arm), less, (b, arm))
+        for b, arm in final_form.PARTS['falling weight'].items():
+            full = resolve(meta(b), final_form.METHOD[b])
+            full.pop('fade')
+            self.assertEqual(resolve(meta(b), arm), dict(full, arm=arm))
+
+    def test_an_ablation_that_needs_no_second_pass(self):
+        """Without the GSD operator the restored look of an IRRG pair is the recorded image with a season shift."""
+        teacher = LookTeacher(resolve(meta('vh2pd_irrg'), 'decay_nir_no_gsd'))
+        teacher.delta, model = 2., Pointwise()
+        x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(1))
+        z = model(x)[1]
+        model.seen.clear()
+        shifted = z.clone()
+        shifted[:, 3] += 2
+        out = teacher.fuse(z, x, model, classify).softmax(1)
+        self.assertEqual(model.seen, [])
+        self.assertTrue(torch.allclose(out, (z.softmax(1) + shifted.softmax(1)) / 2, atol=1e-5))
+
+    def test_the_code_that_a_run_hashes_is_untouched(self):
+        """A run that was cut off resumes only with the same restoration.py: new arms go to final_form.py."""
+        text = (CODE / 'scripts' / 'restoration.py').read_text(encoding='utf-8')
+        self.assertNotIn('decay_nir_no', text)
+        self.assertNotIn('final_form', text)
 
     def test_only_the_new_runs_unless_asked(self):
         def listed(*arguments, only=''):
@@ -324,7 +378,7 @@ class QueueOrder(unittest.TestCase):
                 queue_v3.main()
             return [line.split()[1:] for line in out.getvalue().splitlines() if not line.startswith('(')]
         jobs = [[block, name] for block, name, _ in queue_v3.build()]
-        self.assertEqual(listed(), [['core', 'source/loveda_r2u'], ['core', 'source/pd2vh_irrg']] + [j for j in jobs if j[0] == queue_v3.SETTLE])
+        self.assertEqual(listed(), [['core', 'source/loveda_r2u'], ['core', 'source/pd2vh_irrg']] + [j for j in jobs if j[0] == queue_v3.PAPER])
         self.assertEqual(listed('--only', '.'), jobs)
         self.assertEqual({j[1] for j in listed(only='love2vh/dtst/(host|picst)/seed1')},
                          {'love2vh/dtst/host/seed1', 'love2vh/dtst/picst/seed1'})
@@ -364,6 +418,22 @@ class QueueWork(unittest.TestCase):
         self.assertTrue(second.take())
         second.release()
         self.assertFalse(second.path.exists())
+
+    def test_a_run_that_an_older_queue_is_training_is_left_alone(self):
+        name = 'vh2pd_rgb/s3t/host/seed1'
+        log = self.queue.runs / name / 'warm' / 'training_history.jsonl'
+        self.assertFalse(self.queue.elsewhere(name))
+        log.parent.mkdir(parents=True)
+        log.touch()
+        jobs, started = [('1', name, 'vh2pd')], []
+        self.queue.command = lambda n: started.append(n) or [sys.executable, '-c', '']
+        queue_v3.work(self.queue, jobs, lambda: None)
+        self.assertEqual(started, [])
+        old = time.time() - queue_v3.STALE - 60
+        for path in (log, log.parent):
+            os.utime(path, (old, old))
+        queue_v3.work(self.queue, jobs, lambda: None)
+        self.assertEqual(started, [name])
 
     def test_order_failure_and_resume(self):
         jobs = [('1', 'vh2pd_rgb/dtst/host/seed1', 'vh2pd'), ('1', 'pd2vh_irrg/dtst/host/seed1', 'pd2vh_irrg'),
@@ -440,7 +510,8 @@ class Tables(unittest.TestCase):
                 endpoint=point(9000, value), curve=[point(0, 40.), point(9000, value)])))
 
     GAIN = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2,
-                aligned=4, restored_only=4, source_reader=4, decay=4, decay_gsd_bands=3, decay_nir=4.2, decay_from_1=4.8, decay_tta=1)
+                aligned=4, restored_only=4, source_reader=4, decay=4, decay_gsd_bands=3, decay_nir=4.2, decay_from_1=5.2, decay_tta=1,
+                visible_kept=3, decay_nir_no_gsd=3, decay_nir_no_season=3, decay_nir_no_bands=3)
 
     def _collect(self, root, score, **options):
         self._suite(root / 'runs_v3', score, **options)
@@ -452,20 +523,21 @@ class Tables(unittest.TestCase):
         return out, {k: v[0] for k, v in json.loads((out / 'results.json').read_text())['rules'].items()}, text
 
     def test_verdicts_and_files(self):
-        gain = self.GAIN
-        cases = dict(good=lambda b, h, a, s: 50 + gain.get(a, 4) + .1 * s,
-                     late=lambda b, h, a, s: 50 + (gain.get(a, 4) if s == 1 else 0),  # seeds 2 and 3 cannot change a rule
+        worth = lambda b, a: 3 if (b, a) in (('love2vh', 'decay_nir'), ('pdrgb2vh', 'decay_nir')) else self.GAIN.get(a, 4)
+        cases = dict(good=lambda b, h, a, s: 50 + worth(b, a) + .1 * s,
+                     late=lambda b, h, a, s: 50 + (worth(b, a) if s == 1 else 0),  # seeds 2 and 3 can change F4 only
                      flat=lambda b, h, a, s: 50 + .1 * s)
         for case, score in cases.items():
             with tempfile.TemporaryDirectory() as tmp:
                 out, states, text = self._collect(Path(tmp), score)
-                self.assertEqual({k[:2] for k in states}, {'K1', 'K2', 'K3', 'K4', 'U1', 'U2', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'R1', 'R2', 'R3', 'R4'})
+                self.assertEqual({k[:2] for k in states}, {'K1', 'K2', 'K3', 'K4', 'U1', 'U2', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'F1', 'F2', 'F3', 'F4', 'F5',
+                                                                'R1', 'R2', 'R3', 'R4'})
                 if case != 'flat':
-                    self.assertEqual(set(states.values()), {'PASS'}, states)
-                    self.assertIn('55.2 ± 0.1 (3)' if case == 'good' else '| VH→PD RGB, DT-ST | +5.0 |', text)
+                    self.assertEqual({k[:2] for k, v in states.items() if v != 'PASS'}, set() if case == 'good' else {'F4'}, states)
+                    self.assertIn('55.2 ± 0.1 (3)' if case == 'good' else '| VH→PD RGB, DT-ST, fixed weight | +5.0 |', text)
                 else:
                     self.assertEqual({k[:3] for k, v in states.items() if v == 'FAIL'},
-                                     {'K1 ', 'K2 ', 'K3 ', 'U1 ', 'U2 ', 'L1 ', 'L3 ', 'L4 ', 'L5 ', 'L6 ', 'R1 ', 'R2a', 'R2b', 'R3 '}, states)
+                                     {'K1 ', 'K2 ', 'K3 ', 'U1 ', 'U2 ', 'L1 ', 'L3 ', 'L4 ', 'L5 ', 'L6 ', 'F1 ', 'F2 ', 'F3 ', 'F4 ', 'F5 ', 'R1 ', 'R2a', 'R2b', 'R3 '}, states)
                 root = Path(tmp)  # a second call replaces the first
                 self.assertEqual(collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3'), out)
 
@@ -534,6 +606,27 @@ class Tables(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:  # nothing to compare with
             _, states, _ = self._collect(Path(tmp), cases['none'], only=[queue_v3.SETTLE])
             self.assertTrue(all(v.startswith('open') for k, v in states.items() if k[:2] in ('L1', 'L2', 'L3', 'L5', 'L6', 'L7')), states)
+
+    def test_rules_of_the_paper(self):
+        full = lambda b, a: 4 if a == final_form.METHOD[b] else 5.2 if a == 'decay_from_1' else 0 if a in ('host', 'prosfda', 'stcgn') else 3
+        change = lambda hit, value: lambda b, h, a, s: 50 + (value if hit(b, h, a, s) else full(b, a))
+        cases = {'': change(lambda *_: False, 0),
+                 'F1': change(lambda b, h, a, s: (b, a) == ('love2vh', 'host'), 4.5),
+                 'F2 it carries over to S3T-SFDA': change(lambda b, h, a, s: (b, h, a) == ('vh2pd_irrg', 's3t', 'host'), 5.5),
+                 'F3 the part "gsd"': change(lambda b, h, a, s: a == 'decay_nir_no_gsd' and b != 'pd2vh_irrg', 4.1),
+                 'F3 it is more': change(lambda b, h, a, s: (b, a) == ('vh2pd_rgb', 'decay_tta'), 4.1),
+                 'F4': change(lambda b, h, a, s: (b, a, s) == ('vh2pd_irrg', 'host', 3), 4.1),
+                 'F5': change(lambda b, h, a, s: a == 'decay_from_1', 4.9)}
+        blocks = [queue_v3.CORE, queue_v3.READER, queue_v3.SETTLE, queue_v3.PAPER]
+        for case, score in cases.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                _, states, text = self._collect(Path(tmp), score, only=blocks)
+                rules = {k: v for k, v in states.items() if k[0] == 'F'}
+                self.assertEqual(len(rules), 10)
+                self.assertEqual({k for k, v in rules.items() if v != 'PASS'}, {k for k in rules if case and k.startswith(case)}, case)
+                self.assertFalse([k for k in states if k[0] == 'R'], 'the rules of the whole suite stay out')
+                self.assertIn('Jobs of the paper: 47 finished, 3 open.', text)
+                self.assertIn('| without season | 53.0 (-1.0) | 53.0 (-1.0) | 53.0 (-1.0) |', text)
 
     def test_fused_looks_at_test_time_are_a_bar(self):
         with tempfile.TemporaryDirectory() as tmp:

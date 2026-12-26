@@ -16,7 +16,7 @@ bash setup.sh        # conda env "picst" (Python 3.11), requirements, ~12 GB dat
 
 ## 2. Run
 
-**The v3 suite (current).** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node. The core of [docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md) (22 training runs) and the 5 runs after it have been read; it now runs the 12 training runs of section 6 that settle the method. Run it in the same folder: the new runs are compared with those in `runs_v3/`. The rest of the suite is on hold.
+**The v3 suite (current).** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node. The method is fixed; it now runs the 47 training runs that the paper needs ([docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md), section 7) and skips those that have already finished. Run it in the same folder: the new runs are compared with those in `runs_v3/`. If other jobs are training in that folder with a queue of their own, cancel them first; what they cut off is resumed. The rest of the suite is on hold.
 
 - **More GPUs:** submit it several times, a few minutes apart (each job first updates the code); every job takes the next free run.
 - **Rerunning is safe:** finished runs are skipped, interrupted ones resume.

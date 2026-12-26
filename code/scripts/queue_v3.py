@@ -1,5 +1,5 @@
-"""The queue behind run_all.sh: the 12 training runs of docs/EXPERIMENTS_V3.md, section 6, that fix the form of the
-method. The earlier runs and the rest of the suite run only if they are asked for.
+"""The queue behind run_all.sh: the 47 training runs of docs/EXPERIMENTS_V3.md, section 7, that the paper needs. What has
+finished in runs_v3/ is skipped. The earlier runs and the rest of the suite run only if they are asked for.
 
   python code/scripts/queue_v3.py            work through these runs on this GPU until nothing is left to do
   python code/scripts/queue_v3.py --list     show them and their state (with --only . all jobs of the suite)
@@ -29,7 +29,9 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 
-CORE, READER, SETTLE = 'core', 'reader', 'settle'  # SETTLE is the block that runs by default
+from scripts.final_form import CONFIRM, ISPRS, METHOD, PARTS  # noqa: E402
+
+CORE, READER, SETTLE, PAPER = 'core', 'reader', 'settle', 'paper'  # PAPER is the block that runs by default
 HOSTS = ('dtst', 's3t', 'stable_st')
 # The two candidates for the use of the restored look -> the pairs of benchmark and host that decide on them, most decisive
 # first. vh2pd_irrg/dtst/source_reader has run in the core.
@@ -109,6 +111,27 @@ def build():
             run(SETTLE, b, 'dtst', arm)
     run(SETTLE, 'vh2pd_rgb', 'stable_st', 'decay')   # on another host?
 
+    source(PAPER, 'pdrgb2vh')                        # The runs of the paper. 1. two benchmarks that nobody has read
+    for b in CONFIRM:
+        looks(PAPER, b)
+        for arm in ('host', METHOD[b]):
+            run(PAPER, b, 'dtst', arm)
+    for host in ('s3t', 'stable_st'):                # 2. the other two hosts
+        for b in ISPRS:
+            for arm in ('host', METHOD[b]):
+                run(PAPER, b, host, arm)
+    for part in PARTS.values():                      # 3. the method without one of its parts
+        for b, arm in part.items():
+            run(PAPER, b, 'dtst', arm)
+    run(PAPER, 'love2vh', 'dtst', 'decay_from_1')    # 4. does a large GSD gap ask for more weight?
+    for seed in (2, 3):                              # 5. seeds
+        for b in ISPRS:
+            for arm in ('host', METHOD[b]):
+                run(PAPER, b, 'dtst', arm, seed)
+    for host in ('prosfda', 'stcgn'):                # 6. other SFDA methods
+        for b in ISPRS:
+            run(PAPER, b, host)
+
     # On hold: the rest of the suite
     for b in ('vh2pd_rgb', 'vh2pd_irrg'):           # 1. does it work, and is it more than an ensemble of views?
         looks('1-decide', b)
@@ -180,12 +203,12 @@ def read_json(path):
 
 
 def selected(only=''):
-    """The jobs of this call: those that match `only`, or the block SETTLE with the source models it reads."""
+    """The jobs of this call: those that match `only`, or the block PAPER with the source models it reads."""
     jobs = build()
     if only:
         return [j for j in jobs if re.search(only, f'{j[0]} {j[1]}')]
-    sources = {f'source/{needs}' for block, _, needs in jobs if block == SETTLE}
-    return [j for j in jobs if j[0] == SETTLE or j[1] in sources]
+    sources = {f'source/{needs}' for block, _, needs in jobs if block == PAPER}
+    return [j for j in jobs if j[0] == PAPER or j[1] in sources]
 
 
 class Queue:
@@ -235,14 +258,22 @@ class Queue:
                      seed.removeprefix('seed'), '--data', str(self.data), '--runs', str(self.runs), '--sources', str(self.sources)]
 
     def elsewhere(self, name):
-        """Is a job of the queue of 2026-12-22, which knows no claims, working on this one?"""
+        """Is a program that knows no claims (an older or a private queue) working on this one?"""
         kind, _, rest = name.partition('/')
         if kind == 'source':  # it saves its checkpoint every 500 steps
             path = self.source(rest)[0]
             return path.exists() and self.clock() - path.stat().st_mtime < STALE
         if kind == 'probe':   # it holds probes_v2/.lock while it runs
             return not lock_free(self.probes / '.lock')
-        return False
+        if kind == 'looks':
+            return False
+        written = []          # a training run writes its log at every update and a checkpoint every 500
+        for path in (self.runs / name).glob('*/*'):
+            try:
+                written.append(path.stat().st_mtime)
+            except FileNotFoundError:
+                pass          # deleted since the listing
+        return bool(written) and self.clock() - max(written) < STALE
 
     def clock(self):
         """Now, by the clock of the file system that also stamps the claims."""

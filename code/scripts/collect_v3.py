@@ -21,8 +21,9 @@ import numpy as np
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
-from scripts.queue_v3 import (CANDIDATES, CORE, DIFFERENT, ENSEMBLE, HOSTS, NO_SEASON, READER, RIVALS, SETTLE,  # noqa: E402
-                              VARIANTS, WITHOUT, build)
+from scripts.final_form import CONFIRM, ISPRS, METHOD, PARTS  # noqa: E402
+from scripts.queue_v3 import (CANDIDATES, CORE, DIFFERENT, ENSEMBLE, HOSTS, NO_SEASON, PAPER, READER, RIVALS,  # noqa: E402
+                              SETTLE, VARIANTS, WITHOUT, build)
 
 BENCHMARKS = (*DIFFERENT, 'loveda_r2u')
 TITLE = dict(vh2pd_rgb='VH→PD RGB', vh2pd_irrg='VH→PD IRRG', pd2vh_irrg='PD→VH IRRG', pdrgb2vh='PD RGB→VH',
@@ -145,7 +146,7 @@ def main_effects(results, key='test_score', host='dtst'):
 
 def verdicts(results):
     """The rules of docs/EXPERIMENTS_V3.md: {rule: (state, evidence)}. K1-K4 belong to the core, U1-U2 to the runs after it, L1-L7
-    to those that settle the method and R1-R4 to the whole suite; all but the first are left out until one of their runs has
+    to those that settle the method, F1-F5 to those of the paper and R1-R4 to the whole suite; all but the first are left out until one of their runs has
     finished. Claims read the test split, decisions about the method the dev split, with and without the clutter class (evidence: first / second number)."""
     R, out = RULES, {}
 
@@ -186,7 +187,8 @@ def verdicts(results):
              bool(have) and min(map(min, have.values())) >= R['use_margin'],
              f'PIC-ST - {arm}: ' + ', '.join(f'{TITLE[b]} {both(g)}' for b, g in have.items()))
     finished = {'/'.join((*k[:3], f'seed{k[3]}')) for k in results.runs}
-    after, settling = ({name for block, name, _ in build() if block == part} for part in (READER, SETTLE))
+    after, settling, paper = ({name for block, name, _ in build() if block == part} for part in (READER, SETTLE, PAPER))
+    rest = {name for block, name, _ in build()} - core - after - settling - paper
 
     def against_host(b, h, arm):
         """(passes the bar of U1 and U2?, evidence) with seed 1; None while a run is missing."""
@@ -233,7 +235,38 @@ def verdicts(results):
         g = results.gain('love2pd', 'dtst', 'decay', seeds=(1,))
         rule('L7 it does no harm across a large gap (test)', int(g is not None), 1, g is not None and g >= R['works_min'],
              '·' if g is None else f'decay - host: {TITLE["love2pd"]} {g:+.2f}')
-    if not finished - core - after - settling:
+    if finished & paper:
+        def gains(pairs):  # {(benchmark, host, seed): test gain of the method}
+            return {(b, h, s): g for b, h, s in pairs if (g := results.gain(b, h, METHOD[b], seeds=(s,))) is not None}
+
+        def shown(have, name):
+            return ', '.join(f'{name(*c)} {g:+.2f}' for c, g in have.items())
+
+        have = gains([(b, 'dtst', 1) for b in CONFIRM])
+        rule('F1 it works on data that no decision has read (test)', len(have), len(CONFIRM),
+             bool(have) and min(have.values()) > 0 and np.mean(list(have.values())) >= R['knowledge_gain'],
+             'method - host: ' + shown(have, lambda b, h, s: TITLE[b]))
+        for host in HOSTS[1:]:
+            have = gains([(b, host, 1) for b in ISPRS])
+            rule(f'F2 it carries over to {TITLE[host]} (test)', len(have), len(ISPRS), bool(have) and
+                 np.mean(list(have.values())) >= R['knowledge_gain'] and min(have.values()) >= R['works_min'],
+                 'method - host: ' + shown(have, lambda b, h, s: TITLE[b]))
+        for part, arms in PARTS.items():
+            have = {b: g for b, arm in arms.items() if (g := results.gain(b, 'dtst', METHOD[b], arm, seeds=(1,))) is not None}
+            passes = bool(have) and (min(have.values()) > 0 and np.mean(list(have.values())) >= R['knowledge_gain']
+                                     if part == 'acquisition' else np.mean(list(have.values())) >= R['operator_effect'] and
+                                     sum(g > 0 for g in have.values()) >= len(arms) - 1)
+            rule('F3 it is more than fading generic views (test)' if part == 'acquisition' else f'F3 the part "{part}" carries gain (test)',
+                 len(have), len(arms), passes, 'method - method without it: ' + ', '.join(f'{TITLE[b]} {g:+.2f}' for b, g in have.items()))
+        have = gains(product(ISPRS, ('dtst',), (1, 2, 3)))
+        rule('F4 it gains with every seed (test)', len(have), 3 * len(ISPRS), bool(have) and min(have.values()) > 0,
+             'method - host: ' + shown(have, lambda b, h, s: f'{TITLE[b]} seed {s}'))
+        extra = [results.gain('love2vh', 'dtst', 'decay_from_1', 'decay', k, (1,)) for k in ('test_score', 'dev_score')]
+        known = None not in extra
+        rule('F5 across a large GSD gap a weight from 1 is better (test and dev)', int(known), 1,
+             known and extra[0] >= R['knowledge_gain'] and extra[1] > 0,
+             f'decay_from_1 - decay: {TITLE["love2vh"]} test {extra[0]:+.2f}, dev {extra[1]:+.2f}' if known else '·')
+    if not finished & rest:
         return out
 
     works('R1 it works (test)', list(product(DIFFERENT, HOSTS)), R['works_positive'])
@@ -270,12 +303,27 @@ def report(results, status):
     lines += table(['Rule', 'State', 'Evidence so far'], [(k, s, e) for k, (s, e) in verdicts(results).items()])
     head = ['Method'] + [TITLE[b] for b in BENCHMARKS]
 
-    lines += ['## 1. Main table', '']
+    lines += ['## 1. Main table', '', 'PIC-ST is the form of section 7 of the document; its earlier forms are in the second table.', '']
     rows = [['Source model'] + [signed(v).lstrip('+') for v in (results.source_only(b) for b in BENCHMARKS)]]
     rows += [[TITLE[h]] + [cell(results.scores(b, h)) for b in BENCHMARKS] for h in ('snd', 'prosfda', 'stcgn')]
     for h in HOSTS:
         rows += [[TITLE[h]] + [cell(results.scores(b, h)) for b in BENCHMARKS],
-                 [f'{TITLE[h]} + PIC-ST'] + [cell(results.scores(b, h, 'picst')) if b in DIFFERENT else '= host' for b in BENCHMARKS],
+                 [f'{TITLE[h]} + PIC-ST'] + [cell(results.scores(b, h, METHOD[b])) if b in DIFFERENT else '= host' for b in BENCHMARKS],
+                 ['gain, same seeds'] + [signed(results.gain(b, h, METHOD[b])) if b in DIFFERENT else '0' for b in BENCHMARKS]]
+    lines += compact(head, rows)
+    lines += ['The method without one of its parts, DT-ST, seed 1: test score, and in brackets the loss against the method. "acquisition": '
+              'generic views in place of the restored look.', '']
+    seed1 = lambda b, a: results.scores(b, 'dtst', a).get(1)
+    rows = [['method'] + [cell([] if (v := seed1(b, METHOD[b])) is None else [v]) for b in DIFFERENT]]
+    for part, arms in PARTS.items():
+        pairs = [(seed1(b, arms.get(b)), seed1(b, METHOD[b])) for b in DIFFERENT]
+        rows.append([f'without {part}'] + ['·' if None in p else f'{p[0]:.1f} ({p[0] - p[1]:+.1f})' for p in pairs])
+    lines += compact(['Arm'] + [TITLE[b] for b in DIFFERENT], rows)
+    lines += ['Earlier forms: "fixed weight" keeps the weight ½, "decay" reads every source band from the nearest target band.', '']
+    rows = []
+    for h in HOSTS:
+        rows += [[TITLE[h]] + [cell(results.scores(b, h)) for b in BENCHMARKS],
+                 [f'{TITLE[h]} + PIC-ST, fixed weight'] + [cell(results.scores(b, h, 'picst')) if b in DIFFERENT else '= host' for b in BENCHMARKS],
                  ['gain'] + [signed(results.gain(b, h)) if b in DIFFERENT else '0' for b in BENCHMARKS],
                  [f'{TITLE[h]} + PIC-ST, decay'] + [cell(results.scores(b, h, 'decay')) if b in DIFFERENT else '= host' for b in BENCHMARKS],
                  ['gain, same seeds'] + [signed(results.gain(b, h, 'decay')) if b in DIFFERENT else '0' for b in BENCHMARKS]]
@@ -285,21 +333,22 @@ def report(results, status):
     isprs = [b for b in BENCHMARKS if not b.startswith('love')]
     for h in HOSTS:
         rows += [[TITLE[h]] + [cell(results.scores(b, h, key='test_miou5')) for b in isprs],
-                 [f'{TITLE[h]} + PIC-ST'] + [cell(results.scores(b, h, 'picst', 'test_miou5')) for b in isprs],
+                 [f'{TITLE[h]} + PIC-ST'] + [cell(results.scores(b, h, METHOD[b], 'test_miou5')) for b in isprs],
+                 [f'{TITLE[h]} + PIC-ST, fixed weight'] + [cell(results.scores(b, h, 'picst', 'test_miou5')) for b in isprs],
                  [f'{TITLE[h]} + PIC-ST, decay'] + [cell(results.scores(b, h, 'decay', 'test_miou5')) for b in isprs]]
     lines += compact(['Method'] + [TITLE[b] for b in isprs], rows)
 
     lines += ['## 2. Is each gain larger than the variation between test tiles?', '',
               'Paired 95% interval of the gain when the test tiles are resampled, and the tiles that improve. Seed 1.', '']
     rows = []
-    for b, h, (arm, base, s) in product(DIFFERENT, HOSTS, (('picst', 'host', 1), ('decay', 'host', 1),
+    for b, h, (arm, base, s) in product(DIFFERENT, HOSTS, (('picst', 'host', 1), ('decay', 'host', 1), ('decay_nir', 'host', 1),
                                                            *((a, 'decay', 1) for a in VARIANTS))):
         pair = [results.runs.get((b, h, a, s)) for a in (base, arm)]
         if all(pair):
             tiles = [json.loads((r['folder'] / 'final' / 'looks.json').read_text())['splits']['target_eval']['recorded']['tiles']
                      for r in pair]
             low, high, better, n = paired_interval(*tiles, pair[0]['classes'], pair[0]['report_classes'])
-            label = '' if arm == 'picst' else f', {arm}' if base == 'host' else f', {arm} - {base}'
+            label = ', fixed weight' if arm == 'picst' else f', {arm}' if base == 'host' else f', {arm} - {base}'
             rows.append([f'{TITLE[b]}, {TITLE[h]}{label}', signed(results.gain(b, h, arm, base, seeds=(s,))), f'[{low:+.1f}, {high:+.1f}]',
                          f'{better} of {n}'])
     lines += table(['Benchmark, host', 'Gain', '95% interval', 'Tiles that improve'], rows) if rows else ['·', '']
@@ -367,7 +416,7 @@ def report(results, status):
         pair = [results.runs.get((b, h, a, 1)) for a in ('host', 'picst', 'decay', *VARIANTS)]
         if pair[0]:
             iou = lambda r: ['·' if (v := r['endpoint']['test_iou'].get(c)) is None else f'{v:.1f}' for c in r['classes']]
-            lines += table([TITLE[b]] + pair[0]['classes'], [[n] + iou(r) for n, r in zip((TITLE[h], '+ PIC-ST', '+ PIC-ST, decay', *(f'+ {a}' for a in VARIANTS)), pair) if r])
+            lines += table([TITLE[b]] + pair[0]['classes'], [[n] + iou(r) for n, r in zip((TITLE[h], '+ PIC-ST, fixed weight', '+ PIC-ST, decay', *(f'+ {a}' for a in VARIANTS)), pair) if r])
 
     lines += ['## 7. Test score every 1000 updates', '']
     rows = [[f'{TITLE[b]}, {TITLE[h]}, {a}' + f', seed {s}' * (s > 1)] + [f"{p['test_score']:.1f}" for p in r['curve']]
@@ -376,7 +425,7 @@ def report(results, status):
         lines += table(['Run'] + [f'{i}k' for i in range(max(map(len, rows)) - 1)], [r + ['·'] * (max(map(len, rows)) - len(r)) for r in rows])
     lines += ['## 8. Queue', '']
     lines += [f"{title}: {', '.join(f'{v} {k}' for k, v in sorted(status[part].items())) or 'none finished'}." for title, part in
-              (('Jobs of the core', 'core'), ('Jobs that follow the core', 'reader'), ('Jobs that settle the method', 'settle'), ('Other jobs of the suite', 'rest'))] + ['']
+              (('Jobs of the core', 'core'), ('Jobs that follow the core', 'reader'), ('Jobs that settle the method', 'settle'), ('Jobs of the paper', 'paper'), ('Other jobs of the suite', 'rest'))] + ['']
     if status['failed']:
         lines += ['Failed (resumed by the next submission): ' + ', '.join(status['failed']) + '.', '']
     return '\n'.join(lines)
@@ -390,7 +439,8 @@ def collect(runs, data, probes, output):
     status = dict(core=Counter(s for n, s in states.items() if blocks[n] == CORE),
                   reader=Counter(s for n, s in states.items() if blocks[n] == READER),
                   settle=Counter(s for n, s in states.items() if blocks[n] == SETTLE),
-                  rest=Counter(s for n, s in states.items() if blocks[n] not in (CORE, READER, SETTLE) and s != 'open'),
+                  paper=Counter(s for n, s in states.items() if blocks[n] == PAPER),
+                  rest=Counter(s for n, s in states.items() if blocks[n] not in (CORE, READER, SETTLE, PAPER) and s != 'open'),
                   failed=[n for n, s in states.items() if s == 'failed'])
     building = output.with_name(f'.{output.name}-{uuid.uuid4().hex}')
     building.mkdir(parents=True)

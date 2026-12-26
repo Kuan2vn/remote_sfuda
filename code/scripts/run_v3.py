@@ -161,7 +161,7 @@ def main():
     args.root = args.data / 'benchmarks' / args.benchmark
     if not (args.root / 'metadata.json').exists():
         ap.error(f'unknown benchmark {args.benchmark}: no {args.root}/metadata.json')
-    from scripts.restoration import ARMS
+    from scripts.final_form import ARMS
     if args.arm != 'host' and (args.arm not in (*ARMS, 'picst_v2') or args.host not in PICST_HOSTS):
         ap.error(f'no arm {args.arm} on {args.host}')
     if (args.host, args.arm) == ('stable_st', 'aligned'):

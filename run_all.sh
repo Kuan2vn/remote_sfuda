@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What run_alice.sbatch runs: the 12 training runs that settle the method, docs/EXPERIMENTS_V3.md, section 6
+# What run_alice.sbatch runs: the 47 training runs that the paper needs, docs/EXPERIMENTS_V3.md, section 7
 # (code/scripts/queue_v3.py). Keep runs_v3/: the new runs are compared with the earlier ones.
 #   bash run_all.sh                                  on a GPU node, or: sbatch run_alice.sbatch
 #   python code/scripts/queue_v3.py --list           these jobs and their state
