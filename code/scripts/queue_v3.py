@@ -1,5 +1,5 @@
-"""The queue behind run_all.sh: the 47 training runs of docs/EXPERIMENTS_V3.md, section 7, that the paper needs. What has
-finished in runs_v3/ is skipped. The earlier runs and the rest of the suite run only if they are asked for.
+"""The queue behind run_all.sh: the 62 training runs of docs/EXPERIMENTS_V3.md, section 7, that the paper needs (47, and 15
+added after those were read). What has finished in runs_v3/ is skipped. The earlier runs and the rest of the suite run only if they are asked for.
 
   python code/scripts/queue_v3.py            work through these runs on this GPU until nothing is left to do
   python code/scripts/queue_v3.py --list     show them and their state (with --only . all jobs of the suite)
@@ -29,9 +29,9 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 
-from scripts.final_form import CONFIRM, ISPRS, METHOD, PARTS  # noqa: E402
+from scripts.final_form import CONFIRM, INVERSE_GSD, ISPRS, LARGE_GAP, METHOD, PARTS, WEIGHT_FROM_1  # noqa: E402
 
-CORE, READER, SETTLE, PAPER = 'core', 'reader', 'settle', 'paper'  # PAPER is the block that runs by default
+CORE, READER, SETTLE, PAPER, EXTRA = 'core', 'reader', 'settle', 'paper', 'extra'  # PAPER and EXTRA run by default
 HOSTS = ('dtst', 's3t', 'stable_st')
 # The two candidates for the use of the restored look -> the pairs of benchmark and host that decide on them, most decisive
 # first. vh2pd_irrg/dtst/source_reader has run in the core.
@@ -132,6 +132,16 @@ def build():
         for b in ISPRS:
             run(PAPER, b, host)
 
+    for b in ISPRS:                                  # Added after these were read. 1. the right GSD factor, or any other?
+        run(EXTRA, b, 'dtst', INVERSE_GSD)
+    for host in ('s3t', 'stable_st'):                # 2. the other hosts across a large GSD gap
+        for b in LARGE_GAP:
+            run(EXTRA, b, host)
+    for seed in (2, 3):                              # 3. seeds of the weight from 1 across a large GSD gap
+        for b in LARGE_GAP:
+            for arm in ('host', WEIGHT_FROM_1):
+                run(EXTRA, b, 'dtst', arm, seed)
+
     # On hold: the rest of the suite
     for b in ('vh2pd_rgb', 'vh2pd_irrg'):           # 1. does it work, and is it more than an ensemble of views?
         looks('1-decide', b)
@@ -203,12 +213,12 @@ def read_json(path):
 
 
 def selected(only=''):
-    """The jobs of this call: those that match `only`, or the block PAPER with the source models it reads."""
+    """The jobs of this call: those that match `only`, or the blocks PAPER and EXTRA with the source models they read."""
     jobs = build()
     if only:
         return [j for j in jobs if re.search(only, f'{j[0]} {j[1]}')]
-    sources = {f'source/{needs}' for block, _, needs in jobs if block == PAPER}
-    return [j for j in jobs if j[0] == PAPER or j[1] in sources]
+    sources = {f'source/{needs}' for block, _, needs in jobs if block in (PAPER, EXTRA)}
+    return [j for j in jobs if j[0] in (PAPER, EXTRA) or j[1] in sources]
 
 
 class Queue:

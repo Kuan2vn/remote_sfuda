@@ -273,7 +273,7 @@ class QueueOrder(unittest.TestCase):
                     self.assertEqual(plan(meta(benchmark))['season'], 1)
                 elif arm != 'host':
                     self.assertIn(host, PICST_HOSTS)
-                    self.assertIsNotNone(resolve(meta(benchmark), arm), name)
+                    self.assertIsNotNone(final_form.resolve(meta(benchmark), arm), name)
         self.assertEqual({p for p in queue_v3.PROBES}, {n.split('/')[1] for _, n, _ in jobs if n.startswith('probe/')})
 
     def test_core(self):
@@ -316,7 +316,7 @@ class QueueOrder(unittest.TestCase):
 
     def test_runs_of_the_paper(self):
         jobs = queue_v3.selected()
-        self.assertEqual([n for b, n, _ in jobs if b != queue_v3.PAPER], ['source/loveda_r2u', 'source/pd2vh_irrg'])
+        self.assertEqual([n for b, n, _ in jobs if b not in (queue_v3.PAPER, queue_v3.EXTRA)], ['source/loveda_r2u', 'source/pd2vh_irrg'])
         names = [n for b, n, _ in jobs if b == queue_v3.PAPER]
         self.assertEqual([n for n in names if n.count('/') == 1], ['source/pdrgb2vh', 'looks/pdrgb2vh', 'looks/love2vh'])
         runs = [n for n in names if n.count('/') == 3]
@@ -330,6 +330,29 @@ class QueueOrder(unittest.TestCase):
         everything = {n for _, n, _ in queue_v3.build()}
         for b in queue_v3.DIFFERENT:
             self.assertIn(f'{b}/dtst/{final_form.METHOD[b]}/seed1', everything)
+
+    def test_runs_added_after_the_paper_runs(self):
+        jobs = queue_v3.selected()
+        names = [n for b, n, _ in jobs if b == queue_v3.EXTRA]
+        self.assertEqual([b for b, _, _ in jobs[-len(names):]], [queue_v3.EXTRA] * len(names), 'they come last')
+        self.assertEqual(names, [f'{b}/dtst/decay_nir_inverse_gsd/seed1' for b in final_form.ISPRS] + [
+            'love2pd/s3t/host/seed1', 'love2vh/s3t/host/seed1', 'love2pd/stable_st/host/seed1', 'love2vh/stable_st/host/seed1'] + [
+            f'{b}/dtst/{a}/seed{s}' for s in (2, 3) for b in ('love2pd', 'love2vh') for a in ('host', 'decay_from_1')])
+        self.assertEqual(len(names), 15)
+        for b in queue_v3.DIFFERENT:
+            scale = plan(meta(b))['scale']
+            self.assertEqual(b in final_form.LARGE_GAP, max(scale, 1 / scale) > 2, b)
+
+    def test_inverse_gsd_factor(self):
+        for b in final_form.ISPRS:  # only the factor differs from the method, and it goes the other way
+            full, inverse = (final_form.resolve(meta(b), a) for a in (final_form.METHOD[b], final_form.INVERSE_GSD))
+            scale = full['looks'][1]['scale']
+            self.assertEqual(inverse, dict(full, arm=final_form.INVERSE_GSD, looks=[
+                full['looks'][0], dict(full['looks'][1], scale=1 / scale)]))
+            self.assertAlmostEqual(inverse['looks'][1]['scale'], 5 / 9 if b == 'pd2vh_irrg' else 9 / 5)
+            LookTeacher(json.loads(json.dumps(inverse)))
+        self.assertIsNone(final_form.resolve(meta('loveda_r2u'), final_form.INVERSE_GSD))
+        self.assertEqual(final_form.resolve(meta('vh2pd_rgb'), 'decay_nir'), resolve(meta('vh2pd_rgb'), 'decay_nir'))
 
     def test_form_of_the_method(self):
         look = lambda b, arm: resolve(meta(b), arm)['looks'][1]
@@ -378,7 +401,7 @@ class QueueOrder(unittest.TestCase):
                 queue_v3.main()
             return [line.split()[1:] for line in out.getvalue().splitlines() if not line.startswith('(')]
         jobs = [[block, name] for block, name, _ in queue_v3.build()]
-        self.assertEqual(listed(), [['core', 'source/loveda_r2u'], ['core', 'source/pd2vh_irrg']] + [j for j in jobs if j[0] == queue_v3.PAPER])
+        self.assertEqual(listed(), [['core', 'source/loveda_r2u'], ['core', 'source/pd2vh_irrg']] + [j for j in jobs if j[0] in (queue_v3.PAPER, queue_v3.EXTRA)])
         self.assertEqual(listed('--only', '.'), jobs)
         self.assertEqual({j[1] for j in listed(only='love2vh/dtst/(host|picst)/seed1')},
                          {'love2vh/dtst/host/seed1', 'love2vh/dtst/picst/seed1'})
@@ -511,7 +534,7 @@ class Tables(unittest.TestCase):
 
     GAIN = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2,
                 aligned=4, restored_only=4, source_reader=4, decay=4, decay_gsd_bands=3, decay_nir=4.2, decay_from_1=5.2, decay_tta=1,
-                visible_kept=3, decay_nir_no_gsd=3, decay_nir_no_season=3, decay_nir_no_bands=3)
+                visible_kept=3, decay_nir_no_gsd=3, decay_nir_no_season=3, decay_nir_no_bands=3, decay_nir_inverse_gsd=3)
 
     def _collect(self, root, score, **options):
         self._suite(root / 'runs_v3', score, **options)
@@ -525,19 +548,19 @@ class Tables(unittest.TestCase):
     def test_verdicts_and_files(self):
         worth = lambda b, a: 3 if (b, a) in (('love2vh', 'decay_nir'), ('pdrgb2vh', 'decay_nir')) else self.GAIN.get(a, 4)
         cases = dict(good=lambda b, h, a, s: 50 + worth(b, a) + .1 * s,
-                     late=lambda b, h, a, s: 50 + (worth(b, a) if s == 1 else 0),  # seeds 2 and 3 can change F4 only
+                     late=lambda b, h, a, s: 50 + (worth(b, a) if s == 1 else 0),  # seeds 2 and 3 can change F4 and G2 only
                      flat=lambda b, h, a, s: 50 + .1 * s)
         for case, score in cases.items():
             with tempfile.TemporaryDirectory() as tmp:
                 out, states, text = self._collect(Path(tmp), score)
-                self.assertEqual({k[:2] for k in states}, {'K1', 'K2', 'K3', 'K4', 'U1', 'U2', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'F1', 'F2', 'F3', 'F4', 'F5',
+                self.assertEqual({k[:2] for k in states}, {'K1', 'K2', 'K3', 'K4', 'U1', 'U2', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'F1', 'F2', 'F3', 'F4', 'F5', 'G1', 'G2',
                                                                 'R1', 'R2', 'R3', 'R4'})
                 if case != 'flat':
-                    self.assertEqual({k[:2] for k, v in states.items() if v != 'PASS'}, set() if case == 'good' else {'F4'}, states)
+                    self.assertEqual({k[:2] for k, v in states.items() if v != 'PASS'}, set() if case == 'good' else {'F4', 'G2'}, states)
                     self.assertIn('55.2 ± 0.1 (3)' if case == 'good' else '| VH→PD RGB, DT-ST, fixed weight | +5.0 |', text)
                 else:
                     self.assertEqual({k[:3] for k, v in states.items() if v == 'FAIL'},
-                                     {'K1 ', 'K2 ', 'K3 ', 'U1 ', 'U2 ', 'L1 ', 'L3 ', 'L4 ', 'L5 ', 'L6 ', 'F1 ', 'F2 ', 'F3 ', 'F4 ', 'F5 ', 'R1 ', 'R2a', 'R2b', 'R3 '}, states)
+                                     {'K1 ', 'K2 ', 'K3 ', 'U1 ', 'U2 ', 'L1 ', 'L3 ', 'L4 ', 'L5 ', 'L6 ', 'F1 ', 'F2 ', 'F3 ', 'F4 ', 'F5 ', 'G1 ', 'G2 ', 'R1 ', 'R2a', 'R2b', 'R3 '}, states)
                 root = Path(tmp)  # a second call replaces the first
                 self.assertEqual(collect_v3.collect(root / 'runs_v3', root / 'data', root / 'probes_v2', root / 'results_v3'), out)
 
@@ -627,6 +650,37 @@ class Tables(unittest.TestCase):
                 self.assertFalse([k for k in states if k[0] == 'R'], 'the rules of the whole suite stay out')
                 self.assertIn('Jobs of the paper: 47 finished, 3 open.', text)
                 self.assertIn('| without season | 53.0 (-1.0) | 53.0 (-1.0) | 53.0 (-1.0) |', text)
+
+    def test_rules_of_the_added_runs(self):
+        full = lambda b, a: 4 if a == final_form.METHOD[b] else 9 if a == 'decay_from_1' else 0 if a in ('host', 'prosfda', 'stcgn') else 3
+        change = lambda hit, value: lambda b, h, a, s: 50 + (value if hit(b, h, a, s) else full(b, a))
+        cases = {'': change(lambda *_: False, 0),
+                 'G1': change(lambda b, h, a, s: (b, a) == ('vh2pd_irrg', 'decay_nir_inverse_gsd'), 4.1),
+                 'G2': change(lambda b, h, a, s: (b, a, s) == ('love2vh', 'host', 3), 8.5)}
+        blocks = [queue_v3.CORE, queue_v3.READER, queue_v3.SETTLE, queue_v3.PAPER, queue_v3.EXTRA]
+        for case, score in cases.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                _, states, text = self._collect(Path(tmp), score, only=blocks)
+                self.assertEqual({k[:2]: v for k, v in states.items() if k[0] == 'G'},
+                                 {g: 'FAIL' if g == case else 'PASS' for g in ('G1', 'G2')}, case)
+                self.assertFalse([k for k in states if k[0] == 'R'], 'the rules of the whole suite stay out')
+                self.assertIn('Jobs added after them: 15 finished.', text)
+                self.assertIn('| DT-ST + PIC-ST, weight from 1 |', text)
+                self.assertNotIn('S3T-SFDA + PIC-ST, weight from 1', text)
+
+    def test_reading_at_the_best_dev_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._suite(root, lambda b, h, a, s: 50, only=[queue_v3.CORE])
+            path = root / 'vh2pd_rgb/dtst/host/seed1/RESULT.json'
+            run = json.loads(path.read_text())
+            run['curve'] = [dict(run['curve'][0], iteration=i, dev_score=d, test_score=t)
+                            for i, d, t in ((0, 1, 30), (1000, 7, 41), (2000, 7, 45), (9000, 6, 50))]
+            path.write_text(json.dumps(run))
+            results = collect_v3.Results(root)
+            end = results.runs['vh2pd_rgb', 'dtst', 'host', 1]['endpoint']
+            self.assertEqual((end['test_score'], end['test_at_dev'], end['iteration_at_dev']), (50, 41, 1000))
+            self.assertEqual(results.gain('vh2pd_rgb', 'dtst', key='test_at_dev'), 50 - 41)
 
     def test_fused_looks_at_test_time_are_a_bar(self):
         with tempfile.TemporaryDirectory() as tmp:

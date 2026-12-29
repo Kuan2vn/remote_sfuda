@@ -1,11 +1,12 @@
 # The v3 suite: does PIC-ST work, and why?
 
-**Now running: the 47 training runs of section 7, the ones the paper needs.** Sections 4 to 6 have been read and the form of the method is
-fixed. The rest of the suite (sections 8 and 9) is on hold.
+**Now running: the 15 training runs added at the end of section 7.** Sections 4 to 6 and the first 47 runs of section 7 have been read and
+the form of the method is fixed. The rest of the suite (sections 8 and 9) is on hold.
 
 Fixed on 2026-12-22, before any run of this suite was read; section 5 was added on 2026-12-23, after the core and before its own
 runs, section 6 on 2026-12-24, after section 5 was read and before its own runs, and section 7 on 2026-12-26, after section 6 was read
-and before any result of its own runs was seen. The tables and the state of every rule below are written by
+and before any result of its own runs was seen; its last part on 2026-12-29, after its first 47 runs were read and before its 15 new
+runs. The tables and the state of every rule below are written by
 `code/scripts/collect_v3.py` into `results_v3/RESULTS_V3.md` after each finished job.
 
 ## 1. The method under test
@@ -65,14 +66,14 @@ Use the folder in which the earlier runs are: the new runs are compared with tho
 - **Time:** in the v2 runs 1000 updates took about 10 minutes with DT-ST and 19 with Stable-ST, evaluation included, so about
   1.5 and 3 GPU hours per run. The restored look adds about 5% to an update, and about 40% on `pd2vh_irrg`, where it is enlarged.
   The 47 runs of section 7 need about 90 GPU hours if none has run yet (S3T-SFDA, ProSFDA and St-CGN counted like DT-ST), so about a
-  day on four GPUs.
+  day on four GPUs. The 15 runs added after them need about 25 GPU hours.
 - **GPU memory:** up to 10.0 GiB with DT-ST and 13.3 GiB with Stable-ST, measured at full batch size on a T4 (15 GiB).
 - **Disk:** about 0.1 GB per finished run (the last checkpoint), and 1-2 GB more while a run is active.
 
 ## 3. Protocol
 
 - **Every run trains exactly 9000 updates and reports its last model.** No target label chooses a checkpoint or a step, for any
-  method. The curve every 1000 updates is for reading only. SND first needs its published 20000-update warm stage, which only
+  method. The curve every 1000 updates is for reading only; since 2026-12-29 it also gives a second table, see the end of section 7. SND first needs its published 20000-update warm stage, which only
   builds its label banks (those weights are discarded); its own stage then trains 9000 updates like the others.
 - The rest is unchanged from [PROTOCOL_V2.md](PROTOCOL_V2.md): same source model, batch, optimiser, schedule and data for every method.
 - **Score:** test mIoU over all classes; for `love2pd` and `love2vh` the mean over the three shared classes. mIoU without
@@ -260,6 +261,29 @@ follows this order.
 - LoveDA rural → urban needs no run with the method: the acquisitions agree, so it is its host by construction.
 - New arms are declared in `final_form.py`, not in `restoration.py`: a run stores the hash of the latter and would refuse to resume.
 
+### Added on 2026-12-29, after the 47 runs were read
+
+F2, F4 and F5 pass; F1 fails; F3 fails for the GSD operator and passes for every other part. The method does not change. Fifteen runs answer
+what these results leave open (block `extra` of the queue):
+
+| Runs | What | Question |
+|---|---|---|
+| 1-3 | `vh2pd_irrg`, `pd2vh_irrg`, `vh2pd_rgb`: `decay_nir_inverse_gsd`, the method with the inverse GSD factor, DT-ST, seed 1 | Is it the right factor that helps, or enlarging (or shrinking) the image in itself? Bands and season stay right, so only the factor differs |
+| 4-7 | `love2pd`, `love2vh`: S3T-SFDA and Stable-ST | How do the other hosts do across a large GSD gap? For the table, no rule |
+| 8-15 | `love2pd`, `love2vh`: DT-ST, and DT-ST + PIC-ST with the weight from 1 (`decay_from_1`), seeds 2 and 3 | Is the gain larger than the variation between trainings? |
+
+| Rule (test) | Passes if | If it fails |
+|---|---|---|
+| **G1 The right GSD factor beats the inverse one** | method − inverse factor: positive on all three pairs, mean ≥ +1.0 | the paper does not say that matching the GSD of the source is what helps |
+| **G2 The weight from 1 gains with every seed across a large gap** | `decay_from_1` − host ≥ +1.0 in all six pairs of runs with the same seed | only what holds with every seed is claimed |
+
+- **The weight from 1 is a setting for a GSD factor above 2** (`love2pd`, `love2vh`); at 9/5 the default ½ stays. The main table shows it in a
+  row of its own next to the default, which stays in the table. The threshold was written after these results were known, so nothing here
+  confirms it on new data, and F1 stays failed.
+- **A second reading of every run:** the checkpoint with the highest score on `target_dev`, by the same rule for every method, the start
+  included. It uses the labelled dev tiles, and it was added after the first reading was known, so the paper states both and reports both. The rules
+  above keep reading the last model.
+
 ## 8. On hold: the rest of the suite
 
 Written for the first form of the method, with the fixed weight. Blocks 5, 7, 9 and 10 are replaced by section 7 as far as the paper needs them.
@@ -307,7 +331,7 @@ Two studies need no training:
 
 ## 9. Rules of the whole suite
 
-They apply only if the suite on hold runs; until then the results show K1-K4, U1, U2, L1-L7 and F1-F5.
+They apply only if the suite on hold runs; until then the results show K1-K4, U1, U2, L1-L7, F1-F5 and G1-G2.
 
 | Rule | Passes if |
 |---|---|

@@ -9,6 +9,7 @@ planes stay (`decay_nir`). If the source lacks it, it is dropped and the source'
 The arms below are declared here and not in restoration.py: every PIC-ST run stores the hash of that file and refuses to
 resume after a change to it, so runs that were cut off could not be finished.
 """
+from scripts import restoration
 from scripts.restoration import ARMS
 
 METHOD = {'vh2pd_rgb': 'decay_nir', 'vh2pd_irrg': 'decay_nir', 'pd2vh_irrg': 'decay_nir',
@@ -28,3 +29,20 @@ PARTS = {
     'falling weight': {'vh2pd_irrg': 'gsd_season', 'pd2vh_irrg': 'gsd_season', 'vh2pd_rgb': 'visible_kept'},
     # generic views share the falling weight instead of the restored look
     'acquisition': {b: 'decay_tta' for b in ISPRS}}
+
+LARGE_GAP = ('love2pd', 'love2vh')  # GSD factor above 2: here the weight may fall from 1 instead of 1/2 (rule F5)
+WEIGHT_FROM_1 = 'decay_from_1'
+# Is it the right GSD factor, or only a rescaled image? The method with the inverse factor: it enlarges where the method
+# shrinks, and the other way round; bands and season stay right. ('reversed' of restoration.py turns the season too.)
+INVERSE_GSD = 'decay_nir_inverse_gsd'
+
+
+def resolve(meta, arm, table=None):
+    """restoration.resolve, plus the arm that cannot be written as an entry of ARMS."""
+    if arm != INVERSE_GSD:
+        return restoration.resolve(meta, arm, table)
+    full = restoration.resolve(meta, 'decay_nir', table)
+    if full is None or full['looks'][1]['scale'] == 1:
+        return None
+    recorded, look = full['looks']
+    return restoration.validate(dict(full, arm=arm, looks=[recorded, dict(look, scale=1 / look['scale'])]))

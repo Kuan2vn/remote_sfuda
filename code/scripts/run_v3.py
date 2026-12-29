@@ -3,8 +3,8 @@
   python code/scripts/run_v3.py --benchmark vh2pd_rgb --host dtst --arm picst --seed 1
 
 Every run, whatever the method, trains exactly 9000 updates from the same source model and reports its last model (the
-EMA teacher, one forward pass on the recorded image). No target label selects a checkpoint, a step or a setting; the
-curve every 1000 updates is for reading only. A rerun of the same command resumes, or returns at once if finished.
+EMA teacher, one forward pass on the recorded image). No target label changes the training or its length; the curve every
+1000 updates also gives the second reading of collect_v3.py, the checkpoint that is best on target_dev. A rerun of the same command resumes, or returns at once if finished.
 """
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ def clean(stage):
 
 
 def adapt(args, run, meta):
-    from scripts.restoration import resolve
+    from scripts.final_form import resolve
     settings, extra = None, []
     if args.arm == 'picst_v2':
         extra = ['--pheno-config', str(picst_settings(args, 'tree', run))]
@@ -161,8 +161,8 @@ def main():
     args.root = args.data / 'benchmarks' / args.benchmark
     if not (args.root / 'metadata.json').exists():
         ap.error(f'unknown benchmark {args.benchmark}: no {args.root}/metadata.json')
-    from scripts.final_form import ARMS
-    if args.arm != 'host' and (args.arm not in (*ARMS, 'picst_v2') or args.host not in PICST_HOSTS):
+    from scripts.final_form import ARMS, INVERSE_GSD
+    if args.arm != 'host' and (args.arm not in (*ARMS, INVERSE_GSD, 'picst_v2') or args.host not in PICST_HOSTS):
         ap.error(f'no arm {args.arm} on {args.host}')
     if (args.host, args.arm) == ('stable_st', 'aligned'):
         ap.error('Stable-ST weights pixels with teacher features on the grid of a 512 pixel input; aligned inputs are smaller')
