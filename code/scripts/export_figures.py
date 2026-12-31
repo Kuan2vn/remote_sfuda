@@ -8,6 +8,7 @@ included (figures.json says which seed, and which checkpoint the tables report).
 test chips are predicted, and the scores must repeat those of the runs. The regions (1024 x 1024 pixels, chosen with the test
 labels, so a caption has to say that they are selected examples) are
   best      where PIC-ST gains most over its host, among the third of the regions that PIC-ST segments best
+  <class>   where the IoU of a class that the acquisition affects (AFFECTED) gains most; it covers at least 10% of the region
   typical   where its gain is the median of all regions
 The scores are those of single chips, as in the tables; the label maps are drawn from overlapping windows, for every model alike,
 so that no seams between chips show.
@@ -36,7 +37,9 @@ from scripts.final_form import SHOWN, shown_models  # noqa: E402
 from scripts.run_v3 import source_checkpoint  # noqa: E402
 from train_SRMP_remote import load_checkpoint, sha256_file, write_checkpoint  # noqa: E402
 
-NBEST, NTYPICAL, PER_TILE, CHIP = 16, 6, 3, 512
+NBEST, NTYPICAL, NCLASS, PER_TILE, CHIP = 16, 6, 4, 3, 512
+# The classes that the acquisition affects most: vegetation without NIR or leaves, and what changes with a large GSD gap
+AFFECTED = ('low_vegetation', 'tree', 'road', 'forest')
 COLOURS = dict(impervious_surface=(255, 255, 255), building=(0, 0, 255), low_vegetation=(0, 255, 255), tree=(0, 255, 0),
                car=(255, 255, 0), clutter=(255, 0, 0), background=(170, 170, 170), road=(255, 255, 255), water=(0, 110, 200),
                barren=(160, 110, 60), forest=(0, 255, 0), agriculture=(255, 200, 100))
@@ -82,8 +85,13 @@ def regions(paths):
     return out
 
 
+def class_iou(matrix, i):
+    return 100 * float(matrix[i, i] / max(1, matrix[i].sum() + matrix[:, i].sum() - matrix[i, i]))
+
+
 def choose(rows, need):
-    """[(kind, row)]: rows are dicts with tile, host, picst (scores) and classes (how many the region shows)."""
+    """[(kind, row)]: rows are dicts with tile, host, picst (scores) and classes (how many the region shows), and
+    affected = {class: [IoU of host, IoU of PIC-ST]} for the classes of AFFECTED that cover enough of the region."""
     rows = [dict(r, gain=r['picst'] - r['host']) for r in rows]
     rich = [r for r in rows if r['classes'] >= need] or rows
     good = sorted(rich, key=lambda r: -r['picst'])[:max(NBEST, len(rich) // 3)]
@@ -91,9 +99,18 @@ def choose(rows, need):
     for r in sorted(good, key=lambda r: -r['gain']):
         if len(best) < NBEST and sum(b['tile'] == r['tile'] for b in best) < PER_TILE:
             best.append(r)
-    median = float(np.median([r['gain'] for r in rows]))
-    rest = sorted((r for r in rich if r not in best), key=lambda r: abs(r['gain'] - median))
-    return [('best', r) for r in best] + [('typical', r) for r in rest[:NTYPICAL]]
+    chosen = [('best', r) for r in best]
+    for c in AFFECTED:
+        gain = lambda r: r['affected'][c][1] - r['affected'][c][0]
+        taken = [r for _, r in chosen]
+        new = []
+        for r in sorted((r for r in rows if c in r.get('affected', ()) and r not in taken and gain(r) > 0), key=lambda r: -gain(r)):
+            if len(new) < NCLASS and sum(n['tile'] == r['tile'] for n in new) < 2:
+                new.append(r)
+        chosen += [(c, r) for r in new]
+    median, taken = float(np.median([r['gain'] for r in rows])), [r for _, r in chosen]
+    rest = sorted((r for r in rich if r not in taken), key=lambda r: abs(r['gain'] - median))
+    return chosen + [('typical', r) for r in rest[:NTYPICAL]]
 
 
 def stitch(four):
@@ -163,7 +180,7 @@ def main():
         record['models'][k] = entry
 
     for old in a.output.glob('*/'):  # images of an earlier call
-        if old.name.startswith(('best_', 'typical_')):
+        if old.name.startswith(('best_', 'typical_', *AFFECTED)):
             shutil.rmtree(old)
     chips = regions([row[0] for row in data.base.rows])
     rows = []
@@ -171,7 +188,10 @@ def main():
         host, count = score(matrices['host'][four].sum(0), classes, shown)
         if not count:
             continue
-        rows.append(dict(tile=tile, x=x, y=y, host=host, picst=score(matrices['picst'][four].sum(0), classes, shown)[0],
+        both = [matrices[k][four].sum(0) for k in ('host', 'picst')]
+        affected = {c: [class_iou(m, i) for m in both] for i, c in enumerate(classes)
+                    if c in AFFECTED and c in shown and both[0][i].sum() >= .1 * both[0].sum()}
+        rows.append(dict(tile=tile, x=x, y=y, affected=affected, host=host, picst=score(matrices['picst'][four].sum(0), classes, shown)[0],
                          source=score(matrices['source'][four].sum(0), classes, shown)[0], classes=count))
     sheets, number = [], {}
     a.output.mkdir(parents=True, exist_ok=True)

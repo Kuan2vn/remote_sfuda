@@ -308,7 +308,8 @@ They run in this order. `sbatch run_alice.sbatch needed` runs 1-19 only.
 method, last model of the seed that is best on the dev tiles, among all finished runs: S3T-SFDA on the four pairs of Potsdam and Vaihingen, DT-ST with LoveDA. A job starts when a pair of
 runs has finished, and again when a better seed or another
 method of the main table has; those are drawn in the same regions. `figures/curves.csv` and `metrics.csv` list all runs. `sbatch run_alice.sbatch figures`
-does only this. The regions are chosen with the test labels (up to 16 with the largest gain, 6 typical), so the caption has to say that they are
+does only this. The regions are chosen with the test labels (up to 16 with the largest gain, 4 for each class that the
+acquisition affects most, 6 typical), so the caption has to say that they are
 selected examples. The label maps are drawn from overlapping windows, for every model alike; the scores in
 `figures.json` are those of single chips, as in the tables. The zip also holds the model with the method for each benchmark.
 

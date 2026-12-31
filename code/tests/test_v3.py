@@ -577,6 +577,13 @@ class Figures(unittest.TestCase):
         chosen = export_figures.choose(rows + [dict(rows[-1], tile='z', picst=99., classes=1)], 4)
         self.assertEqual([(k, r['x']) for k, r in chosen], [('best', x) for x in (29, 28, 27, 24, 23, 22, 19, 18, 17, 14)] + [
             ('typical', x) for x in (15, 16, 13, 12, 11, 10)])  # at most three per tile
+        for r in rows[:9]:  # tree gains most in regions 8, 7, ... of tiles 1 and 0, where the mean gains little; it loses in 0
+            r['affected'] = dict(tree=[50., 49.5 + r['x']])
+        rows[29]['affected'] = dict(tree=[0., 99.])  # already among the best
+        chosen = export_figures.choose(rows, 4)
+        self.assertEqual([r['x'] for k, r in chosen if k == 'tree'], [8, 7, 4, 3])
+        self.assertEqual(len({r['x'] for _, r in chosen}), len(chosen), 'no region twice')
+        self.assertEqual(export_figures.class_iou(np.array([[6, 2], [1, 3]]), 1), 50)
 
     def test_images_and_checkpoint(self):
         name, rng = 'pd2vh_irrg', np.random.default_rng(0)
