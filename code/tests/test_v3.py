@@ -342,11 +342,28 @@ class QueueOrder(unittest.TestCase):
             'love2pd/dtst/decay_from_1_no_gsd/seed1', 'love2vh/dtst/decay_from_1_no_gsd/seed1'] + [
             f'pd2vh_irrg/s3t/{a}/seed{s}' for s in (2, 3) for a in ('host', 'decay_nir')] + [
             'love2pd/prosfda/host/seed1', 'love2vh/prosfda/host/seed1'] + [
-            f'{b}/s3t/{a}/seed{s}' for s in (2, 3) for b in ('vh2pd_rgb', 'vh2pd_irrg') for a in ('host', 'decay_nir')])
-        self.assertEqual(len(names), 35)
+            f'{b}/s3t/{a}/seed{s}' for s in (2, 3) for b in ('vh2pd_rgb', 'vh2pd_irrg') for a in ('host', 'decay_nir')] + [
+            f'pdrgb2vh/{r}/seed1' for r in ('s3t/host', 's3t/decay', 'stable_st/host', 'stable_st/decay', 'prosfda/host',
+                                            'dtst/decay_gsd_bands', 'dtst/decay_no_gsd', 'dtst/picst', 'dtst/decay_tta')] + [
+            f'pdrgb2vh/{h}/{a}/seed{s}' for s in (2, 3) for h in ('dtst', 's3t') for a in ('host', 'decay')])
+        self.assertEqual(len(names), 52)
         for b in queue_v3.DIFFERENT:
             scale = plan(meta(b))['scale']
             self.assertEqual(b in final_form.LARGE_GAP, max(scale, 1 / scale) > 2, b)
+
+    def test_fourth_pair_has_what_the_other_three_have(self):
+        done = {n for b, n, _ in queue_v3.selected() if b in (queue_v3.PAPER, queue_v3.EXTRA)}
+        self.assertEqual(final_form.METHOD['pdrgb2vh'], 'decay')
+        full = final_form.resolve(meta('pdrgb2vh'), 'decay')
+        change = lambda **k: [full['looks'][0], dict(full['looks'][1], **k)]
+        plain = {k: v for k, v in full.items() if k != 'fade'}
+        self.assertEqual({p: final_form.resolve(meta('pdrgb2vh'), a) for p, a in final_form.FOURTH_PARTS.items() if p != 'acquisition'}, {
+            'season': dict(full, arm='decay_gsd_bands', looks=change(season=0)),
+            'gsd': dict(full, arm='decay_no_gsd', looks=change(scale=1.0)), 'falling weight': dict(plain, arm='picst')})
+        for part in final_form.PARTS:  # every part is taken away once, "bands" in the paper block
+            arm = final_form.FOURTH_PARTS.get(part) or final_form.PARTS[part]['pdrgb2vh']
+            self.assertIn(f'pdrgb2vh/dtst/{arm}/seed1', done)
+            self.assertIsNotNone(final_form.resolve(meta('pdrgb2vh'), arm))
 
     def test_weight_from_1_without_gsd(self):
         for b in final_form.LARGE_GAP:  # only the scale of the restored look differs
@@ -546,7 +563,7 @@ class Tables(unittest.TestCase):
                 endpoint=point(9000, value), curve=[point(0, 40.), point(9000, value)])))
 
     GAIN = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2,
-                aligned=4, restored_only=4, source_reader=4, decay=4, decay_gsd_bands=3, decay_nir=4.2, decay_from_1=5.2, decay_from_1_no_gsd=3, decay_tta=1,
+                aligned=4, restored_only=4, source_reader=4, decay=4, decay_gsd_bands=3, decay_nir=4.2, decay_from_1=5.2, decay_from_1_no_gsd=3, decay_no_gsd=3, decay_tta=1,
                 visible_kept=3, decay_nir_no_gsd=3, decay_nir_no_season=3, decay_nir_no_bands=3, decay_nir_inverse_gsd=3)
 
     def _collect(self, root, score, **options):
@@ -677,9 +694,11 @@ class Tables(unittest.TestCase):
                 self.assertEqual({k[:2]: v for k, v in states.items() if k[0] == 'G'},
                                  {g: 'FAIL' if g == case else 'PASS' for g in ('G1', 'G2')}, case)
                 self.assertFalse([k for k in states if k[0] == 'R'], 'the rules of the whole suite stay out')
-                self.assertIn('Jobs added after them: 35 finished.', text)
+                self.assertIn('Jobs added after them: 52 finished.', text)
                 self.assertIn('| DT-ST + PIC-ST, weight from 1 |', text)
                 self.assertIn('| S3T-SFDA + PIC-ST, weight from 1 |', text)
+                row = next(l for l in text.splitlines() if l.startswith('| without season |'))
+                self.assertEqual(row.count('53.0 (-1.0)'), 4, 'the fourth pair is in the table of the parts')
 
     def test_reading_at_the_best_dev_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:

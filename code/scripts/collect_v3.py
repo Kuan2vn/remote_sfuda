@@ -21,7 +21,8 @@ import numpy as np
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
-from scripts.final_form import CONFIRM, INVERSE_GSD, ISPRS, LARGE_GAP, METHOD, PARTS, WEIGHT_FROM_1, WEIGHT_FROM_1_NO_GSD  # noqa: E402
+from scripts.final_form import (CONFIRM, FOURTH, FOURTH_PARTS, INVERSE_GSD, ISPRS, LARGE_GAP, METHOD, PARTS, WEIGHT_FROM_1,  # noqa: E402
+                                WEIGHT_FROM_1_NO_GSD)
 from scripts.queue_v3 import (CANDIDATES, CORE, DIFFERENT, ENSEMBLE, EXTRA, HOSTS, NO_SEASON, PAPER, READER, RIVALS,  # noqa: E402
                               SETTLE, VARIANTS, WITHOUT, build)
 
@@ -339,6 +340,7 @@ def report(results, status):
     seed1 = lambda b, a: results.scores(b, 'dtst', a).get(1)
     rows = [['method'] + [cell([] if (v := seed1(b, METHOD[b])) is None else [v]) for b in DIFFERENT]]
     for part, arms in PARTS.items():
+        arms = {FOURTH: FOURTH_PARTS.get(part), **arms}
         pairs = [(seed1(b, arms.get(b)), seed1(b, METHOD[b])) for b in DIFFERENT]
         rows.append([f'without {part}'] + ['·' if None in p else f'{p[0]:.1f} ({p[0] - p[1]:+.1f})' for p in pairs])
     pairs = [(seed1(b, INVERSE_GSD), seed1(b, METHOD[b])) for b in DIFFERENT]

@@ -30,6 +30,12 @@ PARTS = {
     # generic views share the falling weight instead of the restored look
     'acquisition': {b: 'decay_tta' for b in ISPRS}}
 
+# The fourth pair of Potsdam and Vaihingen, compared like the other three since 2026-12-31. Its parts stand apart from PARTS:
+# rule F3 was read without them, and it stays as it was.
+FOURTH = 'pdrgb2vh'
+ARMS['decay_no_gsd'] = dict(bands=True, season=True, fade=True)
+FOURTH_PARTS = {'season': 'decay_gsd_bands', 'gsd': 'decay_no_gsd', 'falling weight': 'picst', 'acquisition': 'decay_tta'}
+
 LARGE_GAP = ('love2pd', 'love2vh')  # GSD factor above 2: here the weight may fall from 1 instead of 1/2 (rule F5)
 WEIGHT_FROM_1 = 'decay_from_1'
 WEIGHT_FROM_1_NO_GSD = 'decay_from_1_no_gsd'
