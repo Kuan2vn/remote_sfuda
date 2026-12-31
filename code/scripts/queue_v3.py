@@ -3,6 +3,7 @@ added after those were read). What has finished in runs_v3/ is skipped. The earl
 
   python code/scripts/queue_v3.py            work through these runs on this GPU until nothing is left to do
   python code/scripts/queue_v3.py --list     show them and their state (with --only . all jobs of the suite)
+  V3_ONLY=needed bash run_all.sh             only the 19 most important of the last 37 runs (also: sbatch run_alice.sbatch needed)
   V3_ONLY='love2vh/dtst' bash run_all.sh     instead of these, every job of the suite whose "<block> <name>" matches
                                              this regular expression
 
@@ -60,7 +61,24 @@ ABLATION = {  # DT-ST host; host, picst and (for the first three) tta run in the
     'pd2vh_irrg': ('reversed', *FACTORIAL, *(a for a in USE if a != 'aligned')),
     'love2pd': ('tta', 'gsd', 'season', 'restored_only', 'aligned'),
     'love2vh': ('tta', 'gsd', 'bands', 'restored_only', 'aligned')}
+NEEDED = 'needed'  # V3_ONLY=needed: only the first list of last_runs()
 STALE, BEAT, WAIT, MAX_WAIT = 1800, 60, 300, 7200  # seconds
+
+
+def last_runs():
+    """(needed, more): the last runs of the paper as (benchmark, host, arm, seed), each list in order of priority. `needed`
+    fills the empty cells of the tables and gives DT-ST its three seeds everywhere; `more` makes the results firmer."""
+    pair = ('host', METHOD[FOURTH])
+    needed = [(FOURTH, host, arm, 1) for host in ('s3t', 'stable_st') for arm in pair]          # main table, the fourth pair
+    needed += [(FOURTH, 'prosfda', 'host', 1)]
+    needed += [(b, host, WEIGHT_FROM_1, 1) for host in ('s3t', 'stable_st') for b in LARGE_GAP]  # table of the large GSD gap
+    needed += [(b, 'prosfda', 'host', 1) for b in LARGE_GAP]
+    needed += [(FOURTH, 'dtst', arm, 1) for arm in FOURTH_PARTS.values()]                       # ablation table
+    needed += [(FOURTH, 'dtst', arm, seed) for seed in (2, 3) for arm in pair]                  # seeds of the main host
+    more = [(b, 's3t', arm, seed) for seed in (2, 3) for b in ('pd2vh_irrg', FOURTH, 'vh2pd_rgb', 'vh2pd_irrg')
+            for arm in ('host', METHOD[b])]                                                     # seeds of a second host
+    more += [(b, 'dtst', WEIGHT_FROM_1_NO_GSD, 1) for b in LARGE_GAP]                           # does GSD carry gain there?
+    return needed, more
 
 
 def build():
@@ -142,31 +160,9 @@ def build():
         for b in LARGE_GAP:
             for arm in ('host', WEIGHT_FROM_1):
                 run(EXTRA, b, 'dtst', arm, seed)
-    for host in ('s3t', 'stable_st'):                # 4. the method on the other hosts across a large GSD gap
-        for b in LARGE_GAP:
-            run(EXTRA, b, host, WEIGHT_FROM_1)
-    for b in LARGE_GAP:                              # 5. does the GSD operator carry gain across a large GSD gap?
-        run(EXTRA, b, 'dtst', WEIGHT_FROM_1_NO_GSD)
-    for seed in (2, 3):                              # 6. seeds of a second host
-        for arm in ('host', METHOD['pd2vh_irrg']):
-            run(EXTRA, 'pd2vh_irrg', 's3t', arm, seed)
-    for b in LARGE_GAP:                              # 7. the last empty cells of the main table
-        run(EXTRA, b, 'prosfda')
-    for seed in (2, 3):                              # 8. the same seeds on the other two pairs
-        for b in ('vh2pd_rgb', 'vh2pd_irrg'):
-            for arm in ('host', METHOD[b]):
-                run(EXTRA, b, 's3t', arm, seed)
-    pair = ('host', METHOD[FOURTH])                  # 9. the fourth pair of Potsdam and Vaihingen like the other three
-    for host in ('s3t', 'stable_st'):
-        for arm in pair:
-            run(EXTRA, FOURTH, host, arm)
-    run(EXTRA, FOURTH, 'prosfda')
-    for arm in FOURTH_PARTS.values():
-        run(EXTRA, FOURTH, 'dtst', arm)
-    for seed in (2, 3):
-        for host in ('dtst', 's3t'):
-            for arm in pair:
-                run(EXTRA, FOURTH, host, arm, seed)
+    for runs in last_runs():                         # 4. the last 37, most important first
+        for benchmark, host, arm, seed in runs:
+            run(EXTRA, benchmark, host, arm, seed)
 
     # On hold: the rest of the suite
     for b in ('vh2pd_rgb', 'vh2pd_irrg'):           # 1. does it work, and is it more than an ensemble of views?
@@ -239,8 +235,12 @@ def read_json(path):
 
 
 def selected(only=''):
-    """The jobs of this call: those that match `only`, or the blocks PAPER and EXTRA with the source models they read."""
+    """The jobs of this call: the most important ones (`needed`), those that match `only`, or the blocks PAPER and EXTRA with the source models they read."""
     jobs = build()
+    if only == NEEDED:
+        names = {f'{b}/{host}/{arm}/seed{seed}' for b, host, arm, seed in last_runs()[0]}
+        names |= {f'source/{needs}' for _, name, needs in jobs if name in names}
+        return [j for j in jobs if j[1] in names]
     if only:
         return [j for j in jobs if re.search(only, f'{j[0]} {j[1]}')]
     sources = {f'source/{needs}' for block, _, needs in jobs if block in (PAPER, EXTRA)}

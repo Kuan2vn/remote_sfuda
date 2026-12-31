@@ -338,14 +338,14 @@ class QueueOrder(unittest.TestCase):
         self.assertEqual(names, [f'{b}/dtst/decay_nir_inverse_gsd/seed1' for b in final_form.ISPRS] + [
             'love2pd/s3t/host/seed1', 'love2vh/s3t/host/seed1', 'love2pd/stable_st/host/seed1', 'love2vh/stable_st/host/seed1'] + [
             f'{b}/dtst/{a}/seed{s}' for s in (2, 3) for b in ('love2pd', 'love2vh') for a in ('host', 'decay_from_1')] + [
+            f'pdrgb2vh/{r}/seed1' for r in ('s3t/host', 's3t/decay', 'stable_st/host', 'stable_st/decay', 'prosfda/host')] + [
             f'{b}/{h}/decay_from_1/seed1' for h in ('s3t', 'stable_st') for b in ('love2pd', 'love2vh')] + [
-            'love2pd/dtst/decay_from_1_no_gsd/seed1', 'love2vh/dtst/decay_from_1_no_gsd/seed1'] + [
-            f'pd2vh_irrg/s3t/{a}/seed{s}' for s in (2, 3) for a in ('host', 'decay_nir')] + [
             'love2pd/prosfda/host/seed1', 'love2vh/prosfda/host/seed1'] + [
-            f'{b}/s3t/{a}/seed{s}' for s in (2, 3) for b in ('vh2pd_rgb', 'vh2pd_irrg') for a in ('host', 'decay_nir')] + [
-            f'pdrgb2vh/{r}/seed1' for r in ('s3t/host', 's3t/decay', 'stable_st/host', 'stable_st/decay', 'prosfda/host',
-                                            'dtst/decay_gsd_bands', 'dtst/decay_no_gsd', 'dtst/picst', 'dtst/decay_tta')] + [
-            f'pdrgb2vh/{h}/{a}/seed{s}' for s in (2, 3) for h in ('dtst', 's3t') for a in ('host', 'decay')])
+            f'pdrgb2vh/dtst/{a}/seed1' for a in ('decay_gsd_bands', 'decay_no_gsd', 'picst', 'decay_tta')] + [
+            f'pdrgb2vh/dtst/{a}/seed{s}' for s in (2, 3) for a in ('host', 'decay')] + [
+            f'{b}/s3t/{a}/seed{s}' for s in (2, 3) for b, m in (('pd2vh_irrg', 'decay_nir'), ('pdrgb2vh', 'decay'), (
+                'vh2pd_rgb', 'decay_nir'), ('vh2pd_irrg', 'decay_nir')) for a in ('host', m)] + [
+            'love2pd/dtst/decay_from_1_no_gsd/seed1', 'love2vh/dtst/decay_from_1_no_gsd/seed1'])
         self.assertEqual(len(names), 52)
         for b in queue_v3.DIFFERENT:
             scale = plan(meta(b))['scale']
@@ -433,6 +433,11 @@ class QueueOrder(unittest.TestCase):
         jobs = [[block, name] for block, name, _ in queue_v3.build()]
         self.assertEqual(listed(), [['core', 'source/loveda_r2u'], ['core', 'source/pd2vh_irrg']] + [j for j in jobs if j[0] in (queue_v3.PAPER, queue_v3.EXTRA)])
         self.assertEqual(listed('--only', '.'), jobs)
+        added = [j for j in jobs if j[0] == queue_v3.EXTRA]  # `needed`: the first 19 of the last 37, and the models they read
+        needed = [['core', 'source/loveda_r2u'], [queue_v3.PAPER, 'source/pdrgb2vh']] + added[15:34]
+        self.assertEqual([len(runs) for runs in queue_v3.last_runs()], [19, 18])
+        self.assertEqual(listed(only='needed'), needed)
+        self.assertEqual(listed('--only', 'needed'), needed)
         self.assertEqual({j[1] for j in listed(only='love2vh/dtst/(host|picst)/seed1')},
                          {'love2vh/dtst/host/seed1', 'love2vh/dtst/picst/seed1'})
 

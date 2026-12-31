@@ -18,6 +18,7 @@ bash setup.sh        # conda env "picst" (Python 3.11), requirements, ~12 GB dat
 
 **The v3 suite (current).** `sbatch run_alice.sbatch` (edit `--account` and `--mail-user` in it once), or `bash run_all.sh` on a GPU node. The method is fixed; it now runs the 99 training runs that the paper needs ([docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md), section 7) and skips those that have already finished. Run it in the same folder: the new runs are compared with those in `runs_v3/`. If other jobs are training in that folder with a queue of their own, cancel them first; what they cut off is resumed. The rest of the suite is on hold.
 
+- **Only the most important runs:** `sbatch run_alice.sbatch needed` (or `V3_ONLY=needed bash run_all.sh`) runs the 19 runs that fill the tables and stops. Without `needed` these 19 come first and the others follow. In a copy of `run_alice.sbatch` older than 2026-12-31 the word is ignored: add the line `export V3_ONLY=needed` to its settings instead.
 - **More GPUs:** submit it several times, a few minutes apart (each job first updates the code); every job takes the next free run.
 - **Rerunning is safe:** finished runs are skipped, interrupted ones resume.
 - **What is left:** `python code/scripts/queue_v3.py --list`. A job that was submitted while the queue was longer keeps its old list: cancel it and submit again.

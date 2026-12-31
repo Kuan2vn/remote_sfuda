@@ -59,6 +59,7 @@ Use the folder in which the earlier runs are: the new runs are compared with tho
   folder. Each job then takes the next free run.
 - **A job submitted before this change** keeps the long queue it started with. Cancel it and submit again: finished runs count,
   interrupted ones resume from their last checkpoint (after a kill, another job takes the run over after 30 minutes).
+- **Only the most important runs:** `sbatch run_alice.sbatch needed`, or `V3_ONLY=needed bash run_all.sh` (end of section 7).
 - **What is left:** `python code/scripts/queue_v3.py --list`; with `--only .` all jobs of the suite.
 - **Something else:** `V3_ONLY='love2vh/dtst' bash run_all.sh` runs every job of the suite whose "block name"
   matches this regular expression.
@@ -290,12 +291,17 @@ G2 passes, G1 fails on `vh2pd_irrg`. The method does not change. Thirty-seven ru
 
 | Runs | What | Question |
 |---|---|---|
-| 1-4 | `love2pd`, `love2vh`: S3T-SFDA and Stable-ST with the method (`decay_from_1`) | Is it a plug-in across a large GSD gap too? Their host runs exist |
-| 5-6 | `love2pd`, `love2vh`: `decay_from_1_no_gsd`, DT-ST | Does the GSD operator carry gain there? Only if the method is better on both does the paper say so |
-| 7-10 | `pd2vh_irrg`: S3T-SFDA, with and without the method, seeds 2 and 3 | Mean and deviation for a second host |
-| 11-12 | `love2pd`, `love2vh`: ProSFDA | The last empty cells of the main table |
-| 13-20 | `vh2pd_rgb`, `vh2pd_irrg`: S3T-SFDA, with and without the method, seeds 2 and 3 | As 7-10 |
-| 21-37 | `pdrgb2vh`, Potsdam RGB → Vaihingen: S3T-SFDA and Stable-ST with and without the method, ProSFDA, the method without each of its parts, seeds 2 and 3 for DT-ST and S3T-SFDA | Vaihingen has no blue band, so this is the fourth and last pair of the two datasets. It is compared like the other three. No rule reads it: F1 to F4 stay as they were |
+| **Needed: they fill the tables** | | |
+| 1-5 | `pdrgb2vh`: S3T-SFDA and Stable-ST with and without the method, ProSFDA | Vaihingen has no blue band, so Potsdam RGB → Vaihingen is the fourth and last pair of the two datasets. It is compared like the other three. No rule reads it: F1 to F4 stay as they were |
+| 6-9 | `love2pd`, `love2vh`: S3T-SFDA and Stable-ST with the method (`decay_from_1`) | Is it a plug-in across a large GSD gap too? Their host runs exist |
+| 10-11 | `love2pd`, `love2vh`: ProSFDA | The last empty cells of that table |
+| 12-15 | `pdrgb2vh`: DT-ST, the method without each of its parts | The ablation table for the fourth pair |
+| 16-19 | `pdrgb2vh`: DT-ST with and without the method, seeds 2 and 3 | DT-ST has three seeds on every pair |
+| **More: they make the results firmer** | | |
+| 20-35 | `pd2vh_irrg`, `pdrgb2vh`, `vh2pd_rgb`, `vh2pd_irrg`: S3T-SFDA with and without the method, seed 2 on all pairs, then seed 3 | Mean and deviation for a second host |
+| 36-37 | `love2pd`, `love2vh`: `decay_from_1_no_gsd`, DT-ST | Does the GSD operator carry gain there? Only if the method is better on both does the paper say so |
+
+They run in this order. `sbatch run_alice.sbatch needed` runs 1-19 only.
 
 ## 8. On hold: the rest of the suite
 

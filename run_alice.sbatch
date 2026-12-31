@@ -2,7 +2,8 @@
 # ALICE3: runs run_all.sh on one P100, i.e. the queue of docs/EXPERIMENTS_V3.md, section 7; the rs_bench_v2 suite
 # (run_suite_v2.sh) is paused.
 # Usage, from the repository folder:
-#   sbatch run_alice.sbatch
+#   sbatch run_alice.sbatch            every run that is left, the most important ones first
+#   sbatch run_alice.sbatch needed     only the most important ones (19 runs)
 # Each run first updates the code from GitHub (git pull; this file is kept), then does the one-time setup if needed.
 # Resubmitting is safe: finished runs are skipped and interrupted ones resume. Several jobs may run at the same time (submit
 # them a few minutes apart): each takes the next free run. results_v3.zip is refreshed after every run: send it.
@@ -27,6 +28,7 @@ JOBS=${JOBS:-""}     # empty = every method (see run_suite_v2.sh); e.g. "dtst pi
 SEEDS=${SEEDS:-1}
 TORCH_CUDA=cu126     # torch build for Pascal (P100) GPUs; also works on Ampere (A100)
 # -------------------------------
+if [[ -n "$1" ]]; then export V3_ONLY=$1; fi   # sbatch run_alice.sbatch needed
 
 cd "$SLURM_SUBMIT_DIR"
 
