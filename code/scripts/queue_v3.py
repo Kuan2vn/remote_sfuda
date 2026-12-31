@@ -1,4 +1,4 @@
-"""The queue behind run_all.sh: the 62 training runs of docs/EXPERIMENTS_V3.md, section 7, that the paper needs (47, and 15
+"""The queue behind run_all.sh: the 82 training runs of docs/EXPERIMENTS_V3.md, section 7, that the paper needs (47, and 35
 added after those were read). What has finished in runs_v3/ is skipped. The earlier runs and the rest of the suite run only if they are asked for.
 
   python code/scripts/queue_v3.py            work through these runs on this GPU until nothing is left to do
@@ -29,7 +29,7 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 
-from scripts.final_form import CONFIRM, INVERSE_GSD, ISPRS, LARGE_GAP, METHOD, PARTS, WEIGHT_FROM_1  # noqa: E402
+from scripts.final_form import CONFIRM, INVERSE_GSD, ISPRS, LARGE_GAP, METHOD, PARTS, WEIGHT_FROM_1, WEIGHT_FROM_1_NO_GSD  # noqa: E402
 
 CORE, READER, SETTLE, PAPER, EXTRA = 'core', 'reader', 'settle', 'paper', 'extra'  # PAPER and EXTRA run by default
 HOSTS = ('dtst', 's3t', 'stable_st')
@@ -141,6 +141,20 @@ def build():
         for b in LARGE_GAP:
             for arm in ('host', WEIGHT_FROM_1):
                 run(EXTRA, b, 'dtst', arm, seed)
+    for host in ('s3t', 'stable_st'):                # 4. the method on the other hosts across a large GSD gap
+        for b in LARGE_GAP:
+            run(EXTRA, b, host, WEIGHT_FROM_1)
+    for b in LARGE_GAP:                              # 5. does the GSD operator carry gain across a large GSD gap?
+        run(EXTRA, b, 'dtst', WEIGHT_FROM_1_NO_GSD)
+    for seed in (2, 3):                              # 6. seeds of a second host
+        for arm in ('host', METHOD['pd2vh_irrg']):
+            run(EXTRA, 'pd2vh_irrg', 's3t', arm, seed)
+    for b in LARGE_GAP:                              # 7. the last empty cells of the main table
+        run(EXTRA, b, 'prosfda')
+    for seed in (2, 3):                              # 8. the same seeds on the other two pairs
+        for b in ('vh2pd_rgb', 'vh2pd_irrg'):
+            for arm in ('host', METHOD[b]):
+                run(EXTRA, b, 's3t', arm, seed)
 
     # On hold: the rest of the suite
     for b in ('vh2pd_rgb', 'vh2pd_irrg'):           # 1. does it work, and is it more than an ensemble of views?

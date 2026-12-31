@@ -164,5 +164,28 @@ class WarmupTests(unittest.TestCase):
         self.assertEqual(acc_none, 0); self.assertIsNone(s_none)
 
 
+class ProSFDATests(unittest.TestCase):
+    def test_loss_with_the_classes_of_isprs_and_loveda(self):
+        for classes in (6, 7):
+            torch.manual_seed(0)
+            enc, dec, teacher_enc, teacher_dec = Enc(), Dec(), Enc(), Dec()
+            for d in (dec, teacher_dec):
+                d.pred = torch.nn.Conv2d(768, classes, 1)
+            images = {f'{i}.png': torch.randint(0, 256, (64, 64, 3), dtype=torch.uint8).numpy() for i in range(4)}
+            runtime = Runtime(images=images, image=images.__getitem__)
+            hook = rb.build_baseline(runtime, settings('prosfda.json'), 'cpu')
+            valid = torch.ones(2, 64, 64, dtype=torch.bool); valid[:, :4] = False
+            total, _, _ = hook.loss(iteration=0, encoder=enc, classifier=dec, student_input=torch.randn(2, 3, 64, 64), valid=valid,
+                                    teacher_encoder=teacher_enc, teacher_classifier=teacher_dec)
+            total.backward()
+            self.assertTrue(torch.isfinite(total))
+            self.assertEqual(tuple(hook.prototypes.shape), (classes, 768))
+            self.assertGreater(float(enc.c[0].weight.grad.abs().sum()), 0)
+            self.assertTrue(all(p.grad is None for p in teacher_enc.parameters()))
+            again = rb.build_baseline(runtime, settings('prosfda.json'), 'cpu')
+            again.load_state_dict(hook.state_dict())
+            self.assertTrue(torch.equal(again.prototypes, hook.prototypes))
+
+
 if __name__ == '__main__':
     unittest.main()

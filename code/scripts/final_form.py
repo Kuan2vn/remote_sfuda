@@ -32,6 +32,8 @@ PARTS = {
 
 LARGE_GAP = ('love2pd', 'love2vh')  # GSD factor above 2: here the weight may fall from 1 instead of 1/2 (rule F5)
 WEIGHT_FROM_1 = 'decay_from_1'
+WEIGHT_FROM_1_NO_GSD = 'decay_from_1_no_gsd'
+ARMS[WEIGHT_FROM_1_NO_GSD] = dict(bands=True, season=True, fade=True, start=1.0)
 # Is it the right GSD factor, or only a rescaled image? The method with the inverse factor: it enlarges where the method
 # shrinks, and the other way round; bands and season stay right. ('reversed' of restoration.py turns the season too.)
 INVERSE_GSD = 'decay_nir_inverse_gsd'

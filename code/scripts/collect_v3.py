@@ -21,7 +21,7 @@ import numpy as np
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
-from scripts.final_form import CONFIRM, INVERSE_GSD, ISPRS, LARGE_GAP, METHOD, PARTS, WEIGHT_FROM_1  # noqa: E402
+from scripts.final_form import CONFIRM, INVERSE_GSD, ISPRS, LARGE_GAP, METHOD, PARTS, WEIGHT_FROM_1, WEIGHT_FROM_1_NO_GSD  # noqa: E402
 from scripts.queue_v3 import (CANDIDATES, CORE, DIFFERENT, ENSEMBLE, EXTRA, HOSTS, NO_SEASON, PAPER, READER, RIVALS,  # noqa: E402
                               SETTLE, VARIANTS, WITHOUT, build)
 
@@ -343,6 +343,8 @@ def report(results, status):
         rows.append([f'without {part}'] + ['·' if None in p else f'{p[0]:.1f} ({p[0] - p[1]:+.1f})' for p in pairs])
     pairs = [(seed1(b, INVERSE_GSD), seed1(b, METHOD[b])) for b in DIFFERENT]
     rows.append(['with the inverse GSD factor'] + ['·' if None in p else f'{p[0]:.1f} ({p[0] - p[1]:+.1f})' for p in pairs])
+    pairs = [(seed1(b, WEIGHT_FROM_1_NO_GSD), seed1(b, WEIGHT_FROM_1)) if b in LARGE_GAP else (None,) for b in DIFFERENT]
+    rows.append(['weight from 1, without gsd (against weight from 1)'] + ['·' if None in p else f'{p[0]:.1f} ({p[0] - p[1]:+.1f})' for p in pairs])
     lines += compact(['Arm'] + [TITLE[b] for b in DIFFERENT], rows)
     lines += ['Earlier forms: "fixed weight" keeps the weight ½, "decay" reads every source band from the nearest target band.', '']
     rows = []

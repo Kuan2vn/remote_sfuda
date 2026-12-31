@@ -337,11 +337,24 @@ class QueueOrder(unittest.TestCase):
         self.assertEqual([b for b, _, _ in jobs[-len(names):]], [queue_v3.EXTRA] * len(names), 'they come last')
         self.assertEqual(names, [f'{b}/dtst/decay_nir_inverse_gsd/seed1' for b in final_form.ISPRS] + [
             'love2pd/s3t/host/seed1', 'love2vh/s3t/host/seed1', 'love2pd/stable_st/host/seed1', 'love2vh/stable_st/host/seed1'] + [
-            f'{b}/dtst/{a}/seed{s}' for s in (2, 3) for b in ('love2pd', 'love2vh') for a in ('host', 'decay_from_1')])
-        self.assertEqual(len(names), 15)
+            f'{b}/dtst/{a}/seed{s}' for s in (2, 3) for b in ('love2pd', 'love2vh') for a in ('host', 'decay_from_1')] + [
+            f'{b}/{h}/decay_from_1/seed1' for h in ('s3t', 'stable_st') for b in ('love2pd', 'love2vh')] + [
+            'love2pd/dtst/decay_from_1_no_gsd/seed1', 'love2vh/dtst/decay_from_1_no_gsd/seed1'] + [
+            f'pd2vh_irrg/s3t/{a}/seed{s}' for s in (2, 3) for a in ('host', 'decay_nir')] + [
+            'love2pd/prosfda/host/seed1', 'love2vh/prosfda/host/seed1'] + [
+            f'{b}/s3t/{a}/seed{s}' for s in (2, 3) for b in ('vh2pd_rgb', 'vh2pd_irrg') for a in ('host', 'decay_nir')])
+        self.assertEqual(len(names), 35)
         for b in queue_v3.DIFFERENT:
             scale = plan(meta(b))['scale']
             self.assertEqual(b in final_form.LARGE_GAP, max(scale, 1 / scale) > 2, b)
+
+    def test_weight_from_1_without_gsd(self):
+        for b in final_form.LARGE_GAP:  # only the scale of the restored look differs
+            full, without = (final_form.resolve(meta(b), a) for a in ('decay_from_1', 'decay_from_1_no_gsd'))
+            self.assertNotEqual(full['looks'][1]['scale'], 1)
+            self.assertEqual(without, dict(full, arm='decay_from_1_no_gsd', looks=[
+                full['looks'][0], dict(full['looks'][1], scale=1.0)]))
+            LookTeacher(json.loads(json.dumps(without)))
 
     def test_inverse_gsd_factor(self):
         for b in final_form.ISPRS:  # only the factor differs from the method, and it goes the other way
@@ -533,7 +546,7 @@ class Tables(unittest.TestCase):
                 endpoint=point(9000, value), curve=[point(0, 40.), point(9000, value)])))
 
     GAIN = dict(host=0, picst=5, picst_v2=2, gsd=2, bands=1, season=2, gsd_bands=3, gsd_season=4, bands_season=3, tta=1, reversed=2,
-                aligned=4, restored_only=4, source_reader=4, decay=4, decay_gsd_bands=3, decay_nir=4.2, decay_from_1=5.2, decay_tta=1,
+                aligned=4, restored_only=4, source_reader=4, decay=4, decay_gsd_bands=3, decay_nir=4.2, decay_from_1=5.2, decay_from_1_no_gsd=3, decay_tta=1,
                 visible_kept=3, decay_nir_no_gsd=3, decay_nir_no_season=3, decay_nir_no_bands=3, decay_nir_inverse_gsd=3)
 
     def _collect(self, root, score, **options):
@@ -664,9 +677,9 @@ class Tables(unittest.TestCase):
                 self.assertEqual({k[:2]: v for k, v in states.items() if k[0] == 'G'},
                                  {g: 'FAIL' if g == case else 'PASS' for g in ('G1', 'G2')}, case)
                 self.assertFalse([k for k in states if k[0] == 'R'], 'the rules of the whole suite stay out')
-                self.assertIn('Jobs added after them: 15 finished.', text)
+                self.assertIn('Jobs added after them: 35 finished.', text)
                 self.assertIn('| DT-ST + PIC-ST, weight from 1 |', text)
-                self.assertNotIn('S3T-SFDA + PIC-ST, weight from 1', text)
+                self.assertIn('| S3T-SFDA + PIC-ST, weight from 1 |', text)
 
     def test_reading_at_the_best_dev_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:

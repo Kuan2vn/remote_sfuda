@@ -1,6 +1,6 @@
 # The v3 suite: does PIC-ST work, and why?
 
-**Now running: the 15 training runs added at the end of section 7.** Sections 4 to 6 and the first 47 runs of section 7 have been read and
+**Now running: the 20 training runs added at the end of section 7.** Sections 4 to 6 and the first 47 runs of section 7 have been read and
 the form of the method is fixed. The rest of the suite (sections 8 and 9) is on hold.
 
 Fixed on 2026-12-22, before any run of this suite was read; section 5 was added on 2026-12-23, after the core and before its own
@@ -283,6 +283,18 @@ what these results leave open (block `extra` of the queue):
 - **A second reading of every run:** the checkpoint with the highest score on `target_dev`, by the same rule for every method, the start
   included. It uses the labelled dev tiles, and it was added after the first reading was known, so the paper states both and reports both. The rules
   above keep reading the last model.
+
+### Added on 2026-12-31, after the 15 runs were read
+
+G2 passes, G1 fails on `vh2pd_irrg`. The method does not change. Twenty runs complete the tables (end of block `extra`):
+
+| Runs | What | Question |
+|---|---|---|
+| 1-4 | `love2pd`, `love2vh`: S3T-SFDA and Stable-ST with the method (`decay_from_1`) | Is it a plug-in across a large GSD gap too? Their host runs exist |
+| 5-6 | `love2pd`, `love2vh`: `decay_from_1_no_gsd`, DT-ST | Does the GSD operator carry gain there? Only if the method is better on both does the paper say so |
+| 7-10 | `pd2vh_irrg`: S3T-SFDA, with and without the method, seeds 2 and 3 | Mean and deviation for a second host |
+| 11-12 | `love2pd`, `love2vh`: ProSFDA | The last empty cells of the main table |
+| 13-20 | `vh2pd_rgb`, `vh2pd_irrg`: S3T-SFDA, with and without the method, seeds 2 and 3 | As 7-10 |
 
 ## 8. On hold: the rest of the suite
 
