@@ -32,7 +32,7 @@ CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 
 from scripts.final_form import (CONFIRM, FOURTH, FOURTH_PARTS, INVERSE_GSD, ISPRS, LARGE_GAP, METHOD, PARTS, WEIGHT_FROM_1,  # noqa: E402
-                                WEIGHT_FROM_1_NO_GSD, shown_seed)
+                                WEIGHT_FROM_1_NO_GSD, shown_models)
 
 CORE, READER, SETTLE, PAPER, EXTRA = 'core', 'reader', 'settle', 'paper', 'extra'
 FIGURES = 'figures'  # images and a checkpoint for the paper; PAPER, FIGURES and EXTRA run by default
@@ -274,8 +274,8 @@ class Queue:
         if kind == 'looks':
             return 'finished' if (self.runs / name / 'looks.json').exists() else 'open'
         if kind == 'figures':
-            seed = read_json(self.runs / name / 'figures.json').get('seed')  # drawn again if a better seed has finished since
-            return 'finished' if seed and shown_seed(rest, self.runs) in (seed, None) else 'open'
+            drawn = read_json(self.runs / name / 'figures.json').get('runs')  # drawn again if there is a better seed or another method
+            return 'finished' if drawn and shown_models(rest, self.runs) in (drawn, {}) else 'open'
         if kind == 'probe':
             return 'finished' if any((self.probes / rest / f).exists() for f in ('probe.json', 'residual.json')) else 'open'
         return read_json(self.runs / name / 'RUN_STATE.json').get('status', 'open')
@@ -288,7 +288,7 @@ class Queue:
         kind, _, rest = name.partition('/')
         if kind != 'figures':
             return True
-        return shown_seed(rest, self.runs) is not None
+        return bool(shown_models(rest, self.runs))
 
     def command(self, name):
         kind, _, rest = name.partition('/')

@@ -64,7 +64,7 @@ Use the folder in which the earlier runs are: the new runs are compared with tho
 - **Something else:** `V3_ONLY='love2vh/dtst' bash run_all.sh` runs every job of the suite whose "block name"
   matches this regular expression.
 - **Output:** one file, `results_v3.zip`, refreshed after every job. It holds the tables, curves and logs, the images for the paper
-  and one checkpoint.
+  and one checkpoint per benchmark.
 - **Time:** in the v2 runs 1000 updates took about 10 minutes with DT-ST and 19 with Stable-ST, evaluation included, so about
   1.5 and 3 GPU hours per run. The restored look adds about 5% to an update, and about 40% on `pd2vh_irrg`, where it is enlarged.
   The 47 runs of section 7 need about 90 GPU hours if none has run yet (S3T-SFDA, ProSFDA and St-CGN counted like DT-ST), so about a
@@ -306,10 +306,11 @@ They run in this order. `sbatch run_alice.sbatch needed` runs 1-19 only.
 
 **Images for the paper** (`code/scripts/export_figures.py`, jobs `figures/<benchmark>`; no training). Source model, host, and host with the
 method, last model of the seed that is best on the dev tiles, among all finished runs: S3T-SFDA on the four pairs of Potsdam and Vaihingen, DT-ST with LoveDA. A job starts when a pair of
-runs has finished, and again when a better seed has. `figures/curves.csv` and `metrics.csv` list all runs. `sbatch run_alice.sbatch figures`
-does only this. The regions are chosen with the test labels (six with the largest gain, two typical), so the caption has to say that they are
+runs has finished, and again when a better seed or another
+method of the main table has; those are drawn in the same regions. `figures/curves.csv` and `metrics.csv` list all runs. `sbatch run_alice.sbatch figures`
+does only this. The regions are chosen with the test labels (up to 16 with the largest gain, 6 typical), so the caption has to say that they are
 selected examples. The label maps are drawn from overlapping windows, for every model alike; the scores in
-`figures.json` are those of single chips, as in the tables. The checkpoint in the zip is S3T-SFDA with the method on `pd2vh_irrg`.
+`figures.json` are those of single chips, as in the tables. The zip also holds the model with the method for each benchmark.
 
 ## 8. On hold: the rest of the suite
 

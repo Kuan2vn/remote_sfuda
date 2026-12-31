@@ -11,8 +11,9 @@ labels, so a caption has to say that they are selected examples) are
   typical   where its gain is the median of all regions
 The scores are those of single chips, as in the tables; the label maps are drawn from overlapping windows, for every model alike,
 so that no seams between chips show.
-Per region: image.jpg, and truth, source, host and picst as PNG files (pixel value = class, with colours; 255 = ignored).
-overview.jpg shows them all. The checkpoint of PIC-ST on BEST is saved too, in half precision.
+Per region: image.jpg, and as PNG files (pixel value = class, with colours; 255 = ignored) truth, source, host, picst and every
+other method of the main table that has finished, for example dtst.png and dtst_picst.png.
+overview.jpg shows them all. checkpoint.pth is the model with PIC-ST, in half precision (55 MB).
 """
 from __future__ import annotations
 
@@ -31,12 +32,11 @@ sys.path.insert(0, str(CODE))
 import benchmark  # noqa: E402
 from scripts.diagnose_crots_remote import EvaluationImages, summarize_matrix  # noqa: E402
 from scripts.evaluate_looks import load_model  # noqa: E402
-from scripts.final_form import SHOWN, shown_runs, shown_seed  # noqa: E402
+from scripts.final_form import SHOWN, shown_models  # noqa: E402
 from scripts.run_v3 import source_checkpoint  # noqa: E402
 from train_SRMP_remote import load_checkpoint, sha256_file, write_checkpoint  # noqa: E402
 
-BEST = 'pd2vh_irrg'  # the highest mIoU of the main table
-NBEST, NTYPICAL, CHIP = 6, 2, 512
+NBEST, NTYPICAL, PER_TILE, CHIP = 16, 6, 3, 512
 COLOURS = dict(impervious_surface=(255, 255, 255), building=(0, 0, 255), low_vegetation=(0, 255, 255), tree=(0, 255, 0),
                car=(255, 255, 0), clutter=(255, 0, 0), background=(170, 170, 170), road=(255, 255, 255), water=(0, 110, 200),
                barren=(160, 110, 60), forest=(0, 255, 0), agriculture=(255, 200, 100))
@@ -89,7 +89,7 @@ def choose(rows, need):
     good = sorted(rich, key=lambda r: -r['picst'])[:max(NBEST, len(rich) // 3)]
     best = []
     for r in sorted(good, key=lambda r: -r['gain']):
-        if len(best) < NBEST and sum(b['tile'] == r['tile'] for b in best) < 2:
+        if len(best) < NBEST and sum(b['tile'] == r['tile'] for b in best) < PER_TILE:
             best.append(r)
     median = float(np.median([r['gain'] for r in rows]))
     rest = sorted((r for r in rich if r not in best), key=lambda r: abs(r['gain'] - median))
@@ -131,36 +131,38 @@ def main():
     meta = json.loads((root / 'metadata.json').read_text(encoding='utf-8'))
     classes, C = list(meta['classes']), benchmark.num_classes()
     shown = meta.get('report_classes') or [c for c in classes if c != 'clutter']
-    seed = shown_seed(a.benchmark, a.runs)
-    if seed is None:
+    drawn = shown_models(a.benchmark, a.runs)
+    if not drawn:
         ap.error('no finished pair of runs with their models')
-    folders = shown_runs(a.benchmark, a.runs, seed)
+    folders, seed = {k: a.runs / a.benchmark / r for k, r in drawn.items()}, int(drawn['picst'].rpartition('seed')[2])
     paths = dict(source=source_checkpoint(a.data, a.sources, meta), **{k: f / 'warm' / 'last.pth' for k, f in folders.items()})
     loaded = {k: load_model(p, C, a.device) for k, p in paths.items()}
 
     data = EvaluationImages(root, 'target_eval', C, 0)
-    matrices = {k: np.zeros((len(data), C, C), int) for k in loaded}
+    matrices = {k: np.zeros((len(data), C, C), int) for k in ('source', 'host', 'picst')}
     for i, (x, y) in enumerate(torch.utils.data.DataLoader(data, batch_size=None, num_workers=2)):
         valid = y != 255
-        for k, model in loaded.items():
-            p = predict(model, x, tuple(y.shape), a.device)
+        for k in matrices:
+            p = predict(loaded[k], x, tuple(y.shape), a.device)
             matrices[k][i] = torch.bincount(y[valid] * C + p[valid], minlength=C * C).numpy().reshape(C, C)
     record = dict(benchmark=a.benchmark, host=SHOWN[a.benchmark][0], arm=SHOWN[a.benchmark][1], seed=seed, classes=classes,
-                  scored_classes=shown, models={}, regions=[])
+                  scored_classes=shown, runs=drawn, models={}, regions=[])
     for k, path in paths.items():
-        miou = summarize_matrix(matrices[k].sum(0), classes)['miou']
-        entry = dict(checkpoint_sha256=sha256_file(path), iteration=loaded[k][2], test_miou=100 * miou)
+        entry = dict(checkpoint_sha256=sha256_file(path), iteration=loaded[k][2])
         if k != 'source':
             result = json.loads((folders[k] / 'RESULT.json').read_text())
             top = max(p['dev_score'] for p in result['curve'])
             entry.update(test_score=result['endpoint']['test_score'],
                          reported_iteration=next(p['iteration'] for p in result['curve'] if p['dev_score'] == top))
+        if k in matrices:
+            entry['test_miou'] = 100 * (miou := summarize_matrix(matrices[k].sum(0), classes)['miou'])
+        if k in ('host', 'picst'):
             again = json.loads((folders[k] / 'final' / 'looks.json').read_text())['splits']['target_eval']['recorded']['miou']
             if abs(again - miou) > 2e-3:
                 raise RuntimeError(f'{path} scores {miou:.4f} here and {again:.4f} at the end of its run')
         record['models'][k] = entry
 
-    for old in a.output.glob('*/'):  # images of another seed
+    for old in a.output.glob('*/'):  # images of an earlier call
         if old.name.startswith(('best_', 'typical_')):
             shutil.rmtree(old)
     chips = regions([row[0] for row in data.base.rows])
@@ -188,16 +190,15 @@ def main():
             picture.save(a.output / name / (f'{k}.jpg' if k == 'image' else f'{k}.png'), **(dict(quality=93) if k == 'image' else {}))
         sheets.append(list(pictures.values()))
         record['regions'].append(dict(r, name=name, kind=kind))
-    overview(sheets, ['image', 'ground truth', 'source model', record['host'], f"{record['host']} + PIC-ST"]).save(
-        a.output / 'overview.jpg', quality=90)
-    if a.benchmark == BEST:
-        state = load_checkpoint(paths['picst'])
-        half = lambda d: {k: v.half() if v.is_floating_point() else v for k, v in d.items()}
-        write_checkpoint(a.output / 'checkpoint.pth', dict(
-            architecture=state.get('architecture', 'resnet101_aspp'), num_classes=C, iteration=state.get('iteration'),
-            feature_extractor=half(state['feature_extractor']), classifier=half(state['classifier']),
-            benchmark=a.benchmark, host=record['host'], arm=record['arm'], seed=seed, classes=classes,
-            original_sha256=record['models']['picst']['checkpoint_sha256']))
+    names = {'host': record['host'], 'picst': f"{record['host']} + PIC-ST", 'truth': 'ground truth', 'source': 'source model'}
+    overview(sheets, [names.get(k, k.replace('_picst', ' + PIC-ST')) for k in pictures]).save(a.output / 'overview.jpg', quality=88)
+    state = load_checkpoint(paths['picst'])
+    half = lambda d: {k: v.half() if v.is_floating_point() else v for k, v in d.items()}
+    write_checkpoint(a.output / 'checkpoint.pth', dict(
+        architecture=state.get('architecture', 'resnet101_aspp'), num_classes=C, iteration=state.get('iteration'),
+        feature_extractor=half(state['feature_extractor']), classifier=half(state['classifier']),
+        benchmark=a.benchmark, host=record['host'], arm=record['arm'], seed=seed, classes=classes,
+        original_sha256=record['models']['picst']['checkpoint_sha256']))
     temporary = a.output / 'figures.json.tmp'  # written last: the job is finished when it exists
     temporary.write_text(json.dumps(record, indent=1), encoding='utf-8')
     temporary.replace(a.output / 'figures.json')

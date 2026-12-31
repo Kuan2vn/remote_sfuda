@@ -57,15 +57,33 @@ def shown_runs(name, runs, seed):
     return {key: runs / name / host / a / f'seed{seed}' for key, a in (('host', 'host'), ('picst', arm))}
 
 
-def shown_seed(name, runs):
-    """Of all finished runs, earlier ones included: the seed whose saved PIC-ST model is best on the dev tiles, if the host's
-    model of that seed is there too. None while there is no such pair."""
+def best_seed(folders):
+    """Of all finished runs, earlier ones included: the seed whose saved model is best on the dev tiles. `folders` gives the
+    run folders of a seed; all of them must have their model, and the last one is scored. None while there is none."""
     scores = {}
     for seed in (1, 2, 3):
-        folders = shown_runs(name, runs, seed)
-        if all((f / 'RESULT.json').exists() and (f / 'warm' / 'last.pth').exists() for f in folders.values()):
-            scores[seed] = json.loads((folders['picst'] / 'RESULT.json').read_text(encoding='utf-8'))['endpoint']['dev_score']
+        runs = folders(seed)
+        if all((f / 'RESULT.json').exists() and (f / 'warm' / 'last.pth').exists() for f in runs):
+            scores[seed] = json.loads((runs[-1] / 'RESULT.json').read_text(encoding='utf-8'))['endpoint']['dev_score']
     return max(scores, key=scores.get) if scores else None
+
+
+def shown_seed(name, runs):
+    return best_seed(lambda seed: list(shown_runs(name, runs, seed).values()))
+
+
+def shown_models(name, runs):
+    """{label: '<host>/<arm>/seed<k>'} of every model that the images can show now: the pair of shown_runs first, then the other
+    methods of the main table. Empty while the pair is missing."""
+    seed, (shown, arm) = shown_seed(name, runs), SHOWN[name]
+    if seed is None:
+        return {}
+    out = {'host': f'{shown}/host/seed{seed}', 'picst': f'{shown}/{arm}/seed{seed}'}
+    for host, a in (('prosfda', 'host'), *((h, a) for h in ('stable_st', 'dtst', 's3t') if h != shown for a in ('host', arm))):
+        k = best_seed(lambda seed: [runs / name / host / a / f'seed{seed}'])
+        if k:
+            out[host if a == 'host' else f'{host}_picst'] = f'{host}/{a}/seed{k}'
+    return out
 
 
 def resolve(meta, arm, table=None):

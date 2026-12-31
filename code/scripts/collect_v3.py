@@ -497,7 +497,7 @@ def collect(runs, data, probes, output):
         for path in runs.glob('looks/*/looks.json'):
             copy(path, building / 'runs' / path.relative_to(runs))
         write_csv(results, building / 'figures')
-        for done in runs.glob('figures/*/figures.json'):  # images and one checkpoint, see export_figures.py
+        for done in runs.glob('figures/*/figures.json'):  # images and a checkpoint each, see export_figures.py
             for path in done.parent.rglob('*.*'):
                 copy(path, building / path.relative_to(runs))
         found = [*probes.glob('*/probe.json'), *probes.glob('*/residual.json')]
