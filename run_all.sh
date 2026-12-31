@@ -4,6 +4,7 @@
 #   bash run_all.sh                                  on a GPU node, or: sbatch run_alice.sbatch
 #   python code/scripts/queue_v3.py --list           these jobs and their state
 #   V3_ONLY=needed bash run_all.sh                   only the 19 most important of the last 37 runs
+#   V3_ONLY=figures bash run_all.sh                  no training: only what the figures need, from all finished runs
 #   V3_ONLY='love2vh/dtst' bash run_all.sh           instead, every job of the suite whose "block name" matches
 # Finished work is skipped and interrupted runs resume. Submit it several times (a few minutes apart) to use several GPUs:
 # every job takes the next free run. results_v3.zip is refreshed after every job: send it.

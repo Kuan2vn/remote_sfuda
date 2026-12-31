@@ -3,7 +3,8 @@ added after those were read). What has finished in runs_v3/ is skipped. The earl
 
   python code/scripts/queue_v3.py            work through these runs on this GPU until nothing is left to do
   python code/scripts/queue_v3.py --list     show them and their state (with --only . all jobs of the suite)
-  V3_ONLY=needed bash run_all.sh             only the 19 most important of the last 37 runs (also: sbatch run_alice.sbatch needed)
+  V3_ONLY=needed bash run_all.sh             only the images and the 19 most important of the last 37 runs (also: sbatch run_alice.sbatch needed)
+  V3_ONLY=figures bash run_all.sh            no training: images, curves, metrics and the best checkpoint of all finished runs
   V3_ONLY='love2vh/dtst' bash run_all.sh     instead of these, every job of the suite whose "<block> <name>" matches
                                              this regular expression
 
@@ -31,9 +32,10 @@ CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE))
 
 from scripts.final_form import (CONFIRM, FOURTH, FOURTH_PARTS, INVERSE_GSD, ISPRS, LARGE_GAP, METHOD, PARTS, WEIGHT_FROM_1,  # noqa: E402
-                                WEIGHT_FROM_1_NO_GSD)
+                                WEIGHT_FROM_1_NO_GSD, shown_seed)
 
-CORE, READER, SETTLE, PAPER, EXTRA = 'core', 'reader', 'settle', 'paper', 'extra'  # PAPER and EXTRA run by default
+CORE, READER, SETTLE, PAPER, EXTRA = 'core', 'reader', 'settle', 'paper', 'extra'
+FIGURES = 'figures'  # images and a checkpoint for the paper; PAPER, FIGURES and EXTRA run by default
 HOSTS = ('dtst', 's3t', 'stable_st')
 # The two candidates for the use of the restored look -> the pairs of benchmark and host that decide on them, most decisive
 # first. vh2pd_irrg/dtst/source_reader has run in the core.
@@ -61,7 +63,7 @@ ABLATION = {  # DT-ST host; host, picst and (for the first three) tta run in the
     'pd2vh_irrg': ('reversed', *FACTORIAL, *(a for a in USE if a != 'aligned')),
     'love2pd': ('tta', 'gsd', 'season', 'restored_only', 'aligned'),
     'love2vh': ('tta', 'gsd', 'bands', 'restored_only', 'aligned')}
-NEEDED = 'needed'  # V3_ONLY=needed: only the first list of last_runs()
+NEEDED = 'needed'  # V3_ONLY=needed: only the first list of last_runs(), and the images
 STALE, BEAT, WAIT, MAX_WAIT = 1800, 60, 300, 7200  # seconds
 
 
@@ -151,6 +153,9 @@ def build():
         for b in ISPRS:
             run(PAPER, b, host)
 
+    for b in ('vh2pd_rgb', 'vh2pd_irrg', 'pd2vh_irrg', *LARGE_GAP, FOURTH):  # images: wait for the runs they show, no training
+        add(FIGURES, f'figures/{b}', SOURCE_TASK.get(b, b))
+
     for b in ISPRS:                                  # Added after these were read. 1. the right GSD factor, or any other?
         run(EXTRA, b, 'dtst', INVERSE_GSD)
     for host in ('s3t', 'stable_st'):                # 2. the other hosts across a large GSD gap
@@ -239,12 +244,13 @@ def selected(only=''):
     jobs = build()
     if only == NEEDED:
         names = {f'{b}/{host}/{arm}/seed{seed}' for b, host, arm, seed in last_runs()[0]}
+        names |= {name for block, name, _ in jobs if block == FIGURES}
         names |= {f'source/{needs}' for _, name, needs in jobs if name in names}
         return [j for j in jobs if j[1] in names]
     if only:
         return [j for j in jobs if re.search(only, f'{j[0]} {j[1]}')]
-    sources = {f'source/{needs}' for block, _, needs in jobs if block in (PAPER, EXTRA)}
-    return [j for j in jobs if j[0] in (PAPER, EXTRA) or j[1] in sources]
+    sources = {f'source/{needs}' for block, _, needs in jobs if block in (PAPER, FIGURES, EXTRA)}
+    return [j for j in jobs if j[0] in (PAPER, FIGURES, EXTRA) or j[1] in sources]
 
 
 class Queue:
@@ -267,12 +273,22 @@ class Queue:
             return 'finished' if self.source(rest)[1] else 'open'
         if kind == 'looks':
             return 'finished' if (self.runs / name / 'looks.json').exists() else 'open'
+        if kind == 'figures':
+            seed = read_json(self.runs / name / 'figures.json').get('seed')  # drawn again if a better seed has finished since
+            return 'finished' if seed and shown_seed(rest, self.runs) in (seed, None) else 'open'
         if kind == 'probe':
             return 'finished' if any((self.probes / rest / f).exists() for f in ('probe.json', 'residual.json')) else 'open'
         return read_json(self.runs / name / 'RUN_STATE.json').get('status', 'open')
 
     def done(self, name):
         return self.status(name) in ('finished', 'not_applicable')
+
+    def ready(self, name):
+        """Images need the finished runs that they show; every other job only its source model."""
+        kind, _, rest = name.partition('/')
+        if kind != 'figures':
+            return True
+        return shown_seed(rest, self.runs) is not None
 
     def command(self, name):
         kind, _, rest = name.partition('/')
@@ -284,6 +300,9 @@ class Queue:
             task = SOURCE_TASK.get(rest, rest)
             return py + [str(scripts / 'evaluate_looks.py'), '--data-root', str(self.data / 'benchmarks' / rest),
                          '--checkpoint', str(self.source(task)[0]), '--output', str(self.runs / name), '--arms', 'all']
+        if kind == 'figures':
+            return py + [str(scripts / 'export_figures.py'), '--benchmark', rest, '--output', str(self.runs / name),
+                         '--data', str(self.data), '--runs', str(self.runs), '--sources', str(self.sources)]
         if kind == 'probe':
             benchmark, script, *extra = PROBES[rest]
             extra = [str(self.sources / benchmark / 'gate' / 'gate.json') if e == 'GATE' else e for e in extra]
@@ -301,7 +320,7 @@ class Queue:
             return path.exists() and self.clock() - path.stat().st_mtime < STALE
         if kind == 'probe':   # it holds probes_v2/.lock while it runs
             return not lock_free(self.probes / '.lock')
-        if kind == 'looks':
+        if kind in ('looks', 'figures'):
             return False
         written = []          # a training run writes its log at every update and a checkpoint every 500
         for path in (self.runs / name).glob('*/*'):
@@ -408,7 +427,7 @@ def work(queue, jobs, refresh):
     while True:
         ran = busy = False
         for block, name, needs in jobs:
-            if name in failed or queue.done(name) or (needs and not queue.source(needs)[1]):
+            if name in failed or queue.done(name) or (needs and not queue.source(needs)[1]) or not queue.ready(name):
                 continue
             claim = Claim(queue, name)
             if queue.elsewhere(name) or not claim.take():

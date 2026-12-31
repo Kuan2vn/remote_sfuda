@@ -9,6 +9,8 @@ planes stay (`decay_nir`). If the source lacks it, it is dropped and the source'
 The arms below are declared here and not in restoration.py: every PIC-ST run stores the hash of that file and refuses to
 resume after a change to it, so runs that were cut off could not be finished.
 """
+import json
+
 from scripts import restoration
 from scripts.restoration import ARMS
 
@@ -43,6 +45,27 @@ ARMS[WEIGHT_FROM_1_NO_GSD] = dict(bands=True, season=True, fade=True, start=1.0)
 # Is it the right GSD factor, or only a rescaled image? The method with the inverse factor: it enlarges where the method
 # shrinks, and the other way round; bands and season stay right. ('reversed' of restoration.py turns the season too.)
 INVERSE_GSD = 'decay_nir_inverse_gsd'
+
+
+# The images for the paper (export_figures.py): benchmark -> the host and the arm that they show
+SHOWN = {b: ('dtst', WEIGHT_FROM_1) if b in LARGE_GAP else ('s3t', arm) for b, arm in METHOD.items()}
+
+
+def shown_runs(name, runs, seed):
+    """{'host' | 'picst': run folder} of the two runs that the images of a benchmark compare."""
+    host, arm = SHOWN[name]
+    return {key: runs / name / host / a / f'seed{seed}' for key, a in (('host', 'host'), ('picst', arm))}
+
+
+def shown_seed(name, runs):
+    """Of all finished runs, earlier ones included: the seed whose saved PIC-ST model is best on the dev tiles, if the host's
+    model of that seed is there too. None while there is no such pair."""
+    scores = {}
+    for seed in (1, 2, 3):
+        folders = shown_runs(name, runs, seed)
+        if all((f / 'RESULT.json').exists() and (f / 'warm' / 'last.pth').exists() for f in folders.values()):
+            scores[seed] = json.loads((folders['picst'] / 'RESULT.json').read_text(encoding='utf-8'))['endpoint']['dev_score']
+    return max(scores, key=scores.get) if scores else None
 
 
 def resolve(meta, arm, table=None):

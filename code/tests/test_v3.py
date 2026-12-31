@@ -1,6 +1,7 @@
 """The v3 suite: looks from metadata, fusion, benchmarks with mapped labels, queue, tables."""
 import contextlib
 import copy
+import csv
 import io
 import json
 import os
@@ -9,13 +10,15 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+import zipfile
 from pathlib import Path
 
 import numpy as np
 import torch
 from PIL import Image
 
-from scripts import collect_v3, final_form, queue_v3
+from scripts import collect_v3, export_figures, final_form, queue_v3
+from train_SRMP_remote import ManifestDataset
 from scripts.prepare_cross import CROSS, ISPRS_TO_LOVEDA, REPORT, build as prepare
 from scripts.restoration import (ARMS, LookTeacher, assemble, combine, domains, is_recorded, plan, read, resolve, validate)
 
@@ -265,6 +268,8 @@ class QueueOrder(unittest.TestCase):
                 self.assertIn(parts[1], queue_v3.PROBES)
             elif parts[0] == 'looks':
                 self.assertIsNotNone(resolve(meta(parts[1]), 'picst'))
+            elif parts[0] == 'figures':
+                self.assertIn(parts[1], final_form.SHOWN)
             else:
                 benchmark, host, arm, seed = parts
                 self.assertIn(host, HOSTS)
@@ -316,7 +321,7 @@ class QueueOrder(unittest.TestCase):
 
     def test_runs_of_the_paper(self):
         jobs = queue_v3.selected()
-        self.assertEqual([n for b, n, _ in jobs if b not in (queue_v3.PAPER, queue_v3.EXTRA)], ['source/loveda_r2u', 'source/pd2vh_irrg'])
+        self.assertEqual([n for b, n, _ in jobs if b not in (queue_v3.PAPER, queue_v3.FIGURES, queue_v3.EXTRA)], ['source/loveda_r2u', 'source/pd2vh_irrg'])
         names = [n for b, n, _ in jobs if b == queue_v3.PAPER]
         self.assertEqual([n for n in names if n.count('/') == 1], ['source/pdrgb2vh', 'looks/pdrgb2vh', 'looks/love2vh'])
         runs = [n for n in names if n.count('/') == 3]
@@ -431,10 +436,12 @@ class QueueOrder(unittest.TestCase):
                 queue_v3.main()
             return [line.split()[1:] for line in out.getvalue().splitlines() if not line.startswith('(')]
         jobs = [[block, name] for block, name, _ in queue_v3.build()]
-        self.assertEqual(listed(), [['core', 'source/loveda_r2u'], ['core', 'source/pd2vh_irrg']] + [j for j in jobs if j[0] in (queue_v3.PAPER, queue_v3.EXTRA)])
+        self.assertEqual(listed(), [['core', 'source/loveda_r2u'], ['core', 'source/pd2vh_irrg']] + [j for j in jobs if j[0] in (queue_v3.PAPER, queue_v3.FIGURES, queue_v3.EXTRA)])
         self.assertEqual(listed('--only', '.'), jobs)
         added = [j for j in jobs if j[0] == queue_v3.EXTRA]  # `needed`: the first 19 of the last 37, and the models they read
-        needed = [['core', 'source/loveda_r2u'], [queue_v3.PAPER, 'source/pdrgb2vh']] + added[15:34]
+        images = [[queue_v3.FIGURES, f'figures/{b}'] for b in ('vh2pd_rgb', 'vh2pd_irrg', 'pd2vh_irrg', 'love2pd', 'love2vh', 'pdrgb2vh')]
+        self.assertEqual(listed(only='figures'), images)
+        needed = [['core', 'source/loveda_r2u'], ['core', 'source/pd2vh_irrg'], [queue_v3.PAPER, 'source/pdrgb2vh']] + images + added[15:34]
         self.assertEqual([len(runs) for runs in queue_v3.last_runs()], [19, 18])
         self.assertEqual(listed(only='needed'), needed)
         self.assertEqual(listed('--only', 'needed'), needed)
@@ -526,6 +533,117 @@ class QueueWork(unittest.TestCase):
             self.assertNotIn('GATE', command)
 
 
+class Figures(unittest.TestCase):
+    def test_images_wait_for_the_runs_they_show(self):
+        planned = {n for _, n, _ in queue_v3.selected('needed')} | {n for b, n, _ in queue_v3.build() if b in (queue_v3.PAPER, queue_v3.EXTRA)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            queue = queue_v3.Queue(root / 'data', root / 'runs_v3', root / 'runs_v2', root / 'probes_v2')
+            for b in final_form.SHOWN:
+                folders = list(final_form.shown_runs(b, queue.runs, 1).values())
+                self.assertTrue({f.relative_to(queue.runs).as_posix() for f in folders} <= planned | {f'{b}/dtst/host/seed1', f'{b}/dtst/decay_from_1/seed1'})
+                for folder in folders:
+                    self.assertFalse(queue.ready(f'figures/{b}'))
+                    (folder / 'warm').mkdir(parents=True)
+                    (folder / 'RESULT.json').write_text(json.dumps(dict(endpoint=dict(dev_score=50.))))
+                    (folder / 'warm' / 'last.pth').touch()
+                self.assertTrue(queue.ready(f'figures/{b}'))
+            self.assertTrue(queue.ready('vh2pd_rgb/dtst/host/seed1'))
+            drawn = queue.runs / 'figures/vh2pd_rgb'  # a better seed that finishes later is drawn instead; a worse one is not
+            drawn.mkdir(parents=True)
+            (drawn / 'figures.json').write_text(json.dumps(dict(seed=1)))
+            for seed, dev, status in ((2, 40., 'finished'), (3, 60., 'open')):
+                for folder in final_form.shown_runs('vh2pd_rgb', queue.runs, seed).values():
+                    self.assertEqual(queue.status('figures/vh2pd_rgb'), 'finished')
+                    (folder / 'warm').mkdir(parents=True)
+                    (folder / 'warm' / 'last.pth').touch()
+                    (folder / 'RESULT.json').write_text(json.dumps(dict(endpoint=dict(dev_score=dev))))
+                self.assertEqual(queue.status('figures/vh2pd_rgb'), status)
+
+    def test_regions_and_choice(self):
+        paths = [Path(f'a_b_{x}_{y}.png') for x in (0, 512, 1024, 1300) for y in (0, 512)]
+        self.assertEqual(export_figures.regions(paths), {('a_b', 0, 0): [0, 2, 1, 3]})  # x runs along a row
+        rows = [dict(tile=str(i // 3), x=i, y=0, host=50., picst=50. + i, classes=4) for i in range(30)]
+        chosen = export_figures.choose(rows + [dict(rows[-1], tile='z', picst=99., classes=1)], 4)
+        self.assertEqual([(k, r['x']) for k, r in chosen], [('best', x) for x in (29, 28, 26, 25, 23, 22)] + [('typical', 15), ('typical', 14)])
+
+    def test_images_and_checkpoint(self):
+        name, rng = export_figures.BEST, np.random.default_rng(0)
+        classes = CONFIG['isprs']['classes']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bench, chips, runs = root / 'data/benchmarks' / name, root / 'data/chips', root / 'runs_v3'
+            (bench / 'manifests').mkdir(parents=True)
+            chips.mkdir()
+            rows = []
+            for tile in ('1', '2', '3'):
+                for x in (0, 512):
+                    for y in (0, 512):
+                        Image.fromarray(np.kron(rng.integers(0, 255, (8, 8, 3), np.uint8), np.ones((64, 64, 1), np.uint8))).save(chips / f'{tile}_{x}_{y}.png')
+                        Image.fromarray(np.kron(rng.integers(0, 5, (8, 8), np.uint8), np.ones((64, 64), np.uint8))).save(chips / f'l_{tile}_{x}_{y}.png')
+                        rows.append(f'chips/{tile}_{x}_{y}.png,chips/l_{tile}_{x}_{y}.png')
+            (bench / 'manifests/target_eval.csv').write_text('image,label\n' + '\n'.join(rows) + '\n')
+            (bench / 'metadata.json').write_text(json.dumps(dict(version='rs_bench_v2', benchmark=name, source_task=name, classes=classes, chip_root='../..')))
+            for i, folder in enumerate([root / 'runs_v2' / name / 'source', *(f / 'warm' for f in final_form.shown_runs(name, runs, 1).values())]):
+                folder.mkdir(parents=True)
+                torch.save(dict(num_classes=6, iteration=9000, feature_extractor=dict(w=torch.full((2,), i / 3)), classifier={}), folder / 'last.pth')
+
+            def load(path, *_):
+                model = Pointwise()
+                model.weight.data += float(torch.load(path)['feature_extractor']['w'][0])
+                return model, classify, 9000
+            matrix = lambda path: chip_by_chip(load(path), bench)
+            curve = [dict(iteration=i, dev_score=s, test_score=1.) for i, s in ((8000, 2.), (9000, 1.))]
+            for folder in final_form.shown_runs(name, runs, 1).values():
+                (folder / 'final').mkdir()
+                (folder / 'final/looks.json').write_text(json.dumps(dict(splits=dict(target_eval=dict(recorded=dict(miou=matrix(folder / 'warm/last.pth')))))))
+                (folder / 'RESULT.json').write_text(json.dumps(dict(curve=curve, endpoint=curve[-1])))
+            out = runs / 'figures' / name
+            command = ['x', '--benchmark', name, '--output', str(out), '--data', str(root / 'data'), '--runs', str(runs), '--sources', str(root / 'runs_v2'), '--device', 'cpu']
+            with unittest.mock.patch.object(export_figures, 'load_model', load), unittest.mock.patch.object(sys, 'argv', command):
+                export_figures.main()
+                record = json.loads((out / 'figures.json').read_text())
+                self.assertEqual({k: v.get('reported_iteration') for k, v in record['models'].items()}, dict(source=None, host=8000, picst=8000))
+                self.assertEqual(len(record['regions']), 3)
+                for r in record['regions']:
+                    self.assertEqual({p.name for p in (out / r['name']).iterdir()}, {'image.jpg', 'truth.png', 'source.png', 'host.png', 'picst.png'})
+                truth = np.array(Image.open(out / record['regions'][0]['name'] / 'truth.png'))
+                self.assertEqual((truth.shape, truth.max() < 5), ((1024, 1024), True))
+                r = record['regions'][0]  # the right chip of the lower row is the one at x + 512, y + 512
+                np.testing.assert_array_equal(truth[512:, 512:], np.array(Image.open(chips / f"l_{r['tile']}_{r['x'] + 512}_{r['y'] + 512}.png")))
+                drawn = np.array(Image.open(out / r['name'] / 'picst.png'))  # a model of single pixels gives the same map either way
+                chip = ManifestDataset._tensor(Image.open(chips / f"{r['tile']}_{r['x'] + 512}_{r['y']}.png"))
+                model = load(final_form.shown_runs(name, runs, 1)['picst'] / 'warm/last.pth')
+                np.testing.assert_array_equal(drawn[:512, 512:], export_figures.predict(model, chip, (512, 512), 'cpu').numpy())
+                half = torch.load(out / 'checkpoint.pth')
+                self.assertEqual(half['feature_extractor']['w'].dtype, torch.float16)
+                queue = queue_v3.Queue(root / 'data', runs, root / 'runs_v2', root / 'probes_v2')
+                self.assertEqual(queue.status(f'figures/{name}'), 'finished')
+                looks = final_form.shown_runs(name, runs, 1)['picst'] / 'final/looks.json'
+                looks.write_text(json.dumps(dict(splits=dict(target_eval=dict(recorded=dict(miou=.99))))))
+                with self.assertRaisesRegex(RuntimeError, 'at the end of its run'):  # not the model that the tables report
+                    export_figures.main()
+                for path in runs.glob('*/*/*/seed1/RESULT.json'):
+                    path.unlink()  # they are too small for the tables
+                collect_v3.collect(runs, root / 'data', root / 'probes_v2', root / 'results_v3')
+                with zipfile.ZipFile(root / 'results_v3.zip') as z:
+                    inside = set(z.namelist())
+                self.assertTrue({'figures/metrics.csv', 'figures/curves.csv'} <= inside)
+                self.assertTrue({f'figures/{name}/{f}' for f in ('figures.json', 'overview.jpg', 'checkpoint.pth', f"{r['name']}/picst.png")} <= inside)
+
+
+def chip_by_chip(model, bench):
+    """The test mIoU of a model, counted chip by chip without the code under test."""
+    from scripts.diagnose_crots_remote import summarize_matrix
+    m = np.zeros((6, 6), int)
+    for line in (bench / 'manifests/target_eval.csv').read_text().split()[1:]:
+        image, label = (Image.open(bench / '../..' / p) for p in line.split(','))
+        with torch.no_grad():
+            p = model[0](ManifestDataset._tensor(image)[None])[1].argmax(1)[0].numpy()
+        np.add.at(m, (np.array(label).ravel(), p.ravel()), 1)
+    return summarize_matrix(m)['miou']
+
+
 class Tables(unittest.TestCase):
     def test_score_is_the_trainers_miou(self):
         from scripts.diagnose_crots_remote import summarize_matrix
@@ -550,7 +668,7 @@ class Tables(unittest.TestCase):
         """RESULT.json of every run in the queue with the score score(benchmark, host, arm, seed); a pair of scores: with and
         without clutter."""
         for block, name, _ in queue_v3.build():
-            if name.split('/')[0] in ('source', 'looks', 'probe') or (only and block not in only):
+            if name.split('/')[0] in ('source', 'looks', 'probe', 'figures') or (only and block not in only):
                 continue
             benchmark, host, arm, seed = name.split('/')
             classes = meta(benchmark)['classes']
@@ -718,6 +836,12 @@ class Tables(unittest.TestCase):
             end = results.runs['vh2pd_rgb', 'dtst', 'host', 1]['endpoint']
             self.assertEqual((end['test_score'], end['test_at_dev'], end['iteration_at_dev']), (50, 41, 1000))
             self.assertEqual(results.gain('vh2pd_rgb', 'dtst', key='test_at_dev'), 50 - 41)
+            collect_v3.write_csv(results, root)
+            rows = {name: list(csv.DictReader((root / f'{name}.csv').open())) for name in ('metrics', 'curves')}
+            mine = {name: [r for r in lines if (r['benchmark'], r['host'], r['arm']) == ('vh2pd_rgb', 'dtst', 'host')] for name, lines in rows.items()}
+            self.assertEqual([(r['reading'], r['iteration'], r['test_score']) for r in mine['metrics']], [('best_dev', '1000', '41'), ('last', '9000', '50')])
+            self.assertEqual([r['test_score'] for r in mine['curves']], ['30', '41', '45', '50'])
+            self.assertEqual(len(rows['metrics']), 2 * len(results.runs))
 
     def test_fused_looks_at_test_time_are_a_bar(self):
         with tempfile.TemporaryDirectory() as tmp:

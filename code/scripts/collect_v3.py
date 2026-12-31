@@ -8,6 +8,7 @@ checkpoints, no images). The rules and their thresholds are those of docs/EXPERI
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import shutil
 import subprocess
@@ -480,7 +481,7 @@ def collect(runs, data, probes, output):
             rules=verdicts(results), main_effects=main_effects(results), states=states,
             runs=[{k: v for k, v in r.items() if k != 'folder'} for r in results.runs.values()])), encoding='utf-8')
         for name, state in states.items():  # the evidence behind the tables, and the logs of what failed or is under way
-            for path in ([] if name.split('/')[0] in ('source', 'probe', 'looks') else (runs / name).rglob('*')):
+            for path in ([] if name.split('/')[0] in ('source', 'probe', 'looks', 'figures') else (runs / name).rglob('*')):
                 if path.name in ('RESULT.json', 'RUN_STATE.json', 'restoration.json', 'protocol.json', 'looks.json',
                                  'evaluation_curve.jsonl', 'complete.json'):
                     copy(path, building / 'runs' / path.relative_to(runs))
@@ -495,6 +496,10 @@ def collect(runs, data, probes, output):
                 (building / 'logs' / log.name).write_text('\n'.join(text) + '\n', encoding='utf-8')
         for path in runs.glob('looks/*/looks.json'):
             copy(path, building / 'runs' / path.relative_to(runs))
+        write_csv(results, building / 'figures')
+        for done in runs.glob('figures/*/figures.json'):  # images and one checkpoint, see export_figures.py
+            for path in done.parent.rglob('*.*'):
+                copy(path, building / path.relative_to(runs))
         found = [*probes.glob('*/probe.json'), *probes.glob('*/residual.json')]
         if found:  # writes PROBES.md, the verdicts of docs/PROBES_GENERALIZATION.md
             subprocess.run([sys.executable, str(CODE / 'scripts' / 'summarize_probes.py'), '--probes', str(probes)],
@@ -508,6 +513,25 @@ def collect(runs, data, probes, output):
     finally:
         shutil.rmtree(building, ignore_errors=True)
     return output
+
+
+def write_csv(results, folder):
+    """metrics.csv: one line per finished run, with the checkpoint that is best on dev (the paper's reading) and the last one.
+    curves.csv: every evaluation of every run. Both hold all runs in runs_v3/, whenever they were trained."""
+    metrics, curves = [], []
+    for (b, h, a, s), r in sorted(results.runs.items()):
+        key = dict(benchmark=b, host=h, arm=a, seed=s)
+        best = max(r['curve'], key=lambda p: p['dev_score'])
+        for reading, p in (('best_dev', best), ('last', r['endpoint'])):
+            metrics.append(dict(key, reading=reading, iteration=p['iteration'], dev_score=p['dev_score'], test_score=p['test_score'],
+                                **{f'iou_{c}': v for c, v in (p.get('test_iou') or {}).items()}))
+        curves += [dict(key, iteration=p['iteration'], dev_score=p['dev_score'], test_score=p['test_score']) for p in r['curve']]
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, rows in (('metrics', metrics), ('curves', curves)):
+        with (folder / f'{name}.csv').open('w', newline='', encoding='utf-8') as stream:
+            out = csv.DictWriter(stream, fieldnames=list(dict.fromkeys(k for row in rows for k in row)))
+            out.writeheader()
+            out.writerows(rows)
 
 
 def every(path, step):

@@ -4,6 +4,7 @@
 # Usage, from the repository folder:
 #   sbatch run_alice.sbatch            every run that is left, the most important ones first
 #   sbatch run_alice.sbatch needed     only the most important ones (19 runs)
+#   sbatch run_alice.sbatch figures    no training: only collect what the figures need from all finished runs, old and new
 # Each run first updates the code from GitHub (git pull; this file is kept), then does the one-time setup if needed.
 # Resubmitting is safe: finished runs are skipped and interrupted ones resume. Several jobs may run at the same time (submit
 # them a few minutes apart): each takes the next free run. results_v3.zip is refreshed after every run: send it.
